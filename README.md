@@ -78,6 +78,10 @@ O texto mantém a grafia normal; só a fala é ajustada pelo mapa
 Assim “git” aparece escrito como `git`, mas o TTS fala “guit”. Emojis
 (👍, ✅, ❌ etc.) são removidos apenas da fala; no texto continuam.
 
+Para adicionar um termo, edite `pronunciations` no `config.json` (só o termo
+novo; os padrões são mesclados), valide com `jq . ~/.config/opencode-elie/config.json`,
+teste com `elie.py --test-tts "termo"` e reinicie o serviço.
+
 ## Indicador na bandeja do KDE
 
 O autostart do KDE (`~/.config/autostart/elie-tray.desktop`) inicia um ponto no **system tray**:

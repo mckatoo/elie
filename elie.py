@@ -89,7 +89,14 @@ def norm(text: str) -> str:
 def load_config() -> dict:
     cfg = dict(DEFAULTS)
     try:
-        cfg.update(json.loads(CONFIG_PATH.read_text(encoding="utf-8")))
+        data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        # Mescla as pronúncias com os padrões: adicionar um termo no config
+        # não apaga git/genshin/etc.
+        if isinstance(data.get("pronunciations"), dict):
+            merged = dict(DEFAULTS.get("pronunciations", {}))
+            merged.update(data["pronunciations"])
+            data["pronunciations"] = merged
+        cfg.update(data)
     except FileNotFoundError:
         pass
     except Exception as exc:  # config inválida não deve derrubar o serviço
