@@ -70,6 +70,7 @@ O texto mantém a grafia normal; só a fala é ajustada pelo mapa
 "pronunciations": {
   "gitignore": "guit ignore",
   "github": "guit hub",
+  "genshin": "Guenshin",
   "git": "guit"
 }
 ```
