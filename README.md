@@ -177,3 +177,7 @@ respostas faladas, mantenha `speakReplies`).
   rodando) e ~2–3 s com a máquina livre.
 - Enquanto a resposta estiver sendo falada, o microfone é ignorado para não
   escutar a própria voz.
+
+## Licença
+
+Este projeto é distribuído sob a **GNU GPL v3.0**. Veja [LICENSE](LICENSE).
