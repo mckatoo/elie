@@ -74,7 +74,8 @@ O texto mantém a grafia normal; só a fala é ajustada pelo mapa
 }
 ```
 
-Assim “git” aparece escrito como `git`, mas o TTS fala “guit”.
+Assim “git” aparece escrito como `git`, mas o TTS fala “guit”. Emojis
+(👍, ✅, ❌ etc.) são removidos apenas da fala; no texto continuam.
 
 ## Indicador na bandeja do KDE
 
