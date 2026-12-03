@@ -57,6 +57,11 @@ DEFAULTS = {
     "ttsVoice": "pt-BR-FranciscaNeural",
     "ttsRate": "+0%",
     "ttsMaxChars": 900,
+    "pronunciations": {
+        "gitignore": "guit ignore",
+        "github": "guit hub",
+        "git": "guit",
+    },
     "beep": True,
     "notify": True,
     "language": "pt",
@@ -206,6 +211,7 @@ class Speaker:
             log.info("voz silenciada; resposta não falada")
             return
         text = clean_for_speech(text, int(self.cfg["ttsMaxChars"]))
+        text = apply_pronunciations(text, self.cfg.get("pronunciations", {}))
         if not text:
             return
         self.busy.set()
@@ -436,6 +442,19 @@ def notify(cfg: dict, title: str, body: str) -> None:
         )
     except Exception:
         pass
+
+
+def apply_pronunciations(text: str, mapping: dict) -> str:
+    if not mapping:
+        return text
+    for term in sorted(mapping, key=len, reverse=True):
+        spoken = mapping.get(term)
+        if not spoken:
+            continue
+        text = re.sub(
+            rf"\b{re.escape(term)}\b", str(spoken), text, flags=re.IGNORECASE
+        )
+    return text
 
 
 def confirm_send(cfg: dict, text: str) -> bool:

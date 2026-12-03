@@ -61,6 +61,21 @@ O estado fica no arquivo `~/.local/share/opencode-elie/muted` e persiste entre
 reinícios. Enquanto está desligado, o Élie continua ouvindo e enviando pedidos,
 mas não fala nada — e não repete respostas antigas ao religar.
 
+### Pronúncia de termos técnicos
+
+O texto mantém a grafia normal; só a fala é ajustada pelo mapa
+`pronunciations` do `config.json`:
+
+```json
+"pronunciations": {
+  "gitignore": "guit ignore",
+  "github": "guit hub",
+  "git": "guit"
+}
+```
+
+Assim “git” aparece escrito como `git`, mas o TTS fala “guit”.
+
 ## Indicador na bandeja do KDE
 
 O autostart do KDE (`~/.config/autostart/elie-tray.desktop`) inicia um ponto no **system tray**:
