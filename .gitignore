@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+
+# Modelos e áudio pessoal
+model/
+templates/
+cue.wav
+
+# Estado em tempo de execução
+status.json
+muted
+dashboard.ini
+dashboard-zoom
+dashboard.lock
+
+# Logs e temporários
+*.log
+.DS_Store

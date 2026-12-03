@@ -1,0 +1,456 @@
+#!/usr/bin/env python3
+"""Painel do Élie para o segundo monitor (PyQt6).
+
+Mostra estado da voz, último pedido, última resposta e CPU/RAM.
+Lê ~/.local/share/opencode-elie/status.json e o arquivo `muted`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+import psutil
+from PyQt6.QtCore import QEvent, QLockFile, QSettings, Qt, QTimer
+from PyQt6.QtGui import QFont
+from PyQt6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+BASE = Path.home() / ".local/share/opencode-elie"
+STATUS_FILE = BASE / "status.json"
+MUTED_FILE = BASE / "muted"
+ZOOM_FILE = BASE / "dashboard-zoom"
+GEO_FILE = BASE / "dashboard.ini"
+
+STATES = {
+    "idle": ("Ocioso", "#8b949e"),
+    "listening": ("Ouvindo…", "#3498db"),
+    "transcribing": ("Transcrevendo…", "#f1c40f"),
+    "sending": ("Enviando…", "#f39c12"),
+    "working": ("Trabalhando…", "#9b59b6"),
+    "done": ("Concluído", "#2ecc71"),
+    "error": ("Erro", "#e74c3c"),
+}
+
+STYLE_TEMPLATE = """
+QWidget {
+    background-color: #1b1f23;
+    color: #e6e6e6;
+    font-family: "Noto Sans", "DejaVu Sans";
+    font-size: @@BASE@@px;
+}
+QFrame#card {
+    background-color: #23282d;
+    border: 1px solid #2f353b;
+    border-radius: 10px;
+}
+QLabel#title {
+    font-size: @@TITLE@@px;
+    font-weight: 700;
+    letter-spacing: 2px;
+}
+QLabel#cardTitle {
+    color: #9aa4ad;
+    font-size: @@SMALL@@px;
+    font-weight: 700;
+    letter-spacing: 1px;
+}
+QLabel#hint {
+    color: #6e7781;
+    font-size: @@SMALL@@px;
+}
+QLabel#prompt {
+    color: #e6e6e6;
+    font-size: @@PROMPT@@px;
+}
+QPlainTextEdit {
+    background: transparent;
+    border: none;
+    color: #d8dee4;
+    font-family: "JetBrains Mono", "Noto Sans Mono", monospace;
+}
+QPlainTextEdit#reply {
+    font-size: @@REPLY@@px;
+}
+QPushButton {
+    background-color: #2d3339;
+    border: 1px solid #3a4148;
+    border-radius: 7px;
+    padding: 6px 12px;
+}
+QPushButton:hover {
+    background-color: #384049;
+}
+QProgressBar {
+    background-color: #1b2025;
+    border: none;
+    border-radius: 5px;
+    height: 10px;
+    text-align: center;
+    color: #1b1f23;
+    font-size: @@TINY@@px;
+}
+QProgressBar::chunk {
+    background-color: #3498db;
+    border-radius: 5px;
+}
+"""
+
+BASE_WIDTH = 560
+BASE_HEIGHT = 680
+
+
+def stylesheet(scale: float) -> str:
+    reply = str(max(8, round(13 * scale)))
+    return (
+        STYLE_TEMPLATE.replace("@@BASE@@", "13")
+        .replace("@@TITLE@@", "24")
+        .replace("@@SMALL@@", "11")
+        .replace("@@PROMPT@@", "14")
+        .replace("@@REPLY@@", reply)
+        .replace("@@TINY@@", "9")
+    )
+
+
+
+class Dashboard(QWidget):
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle("Élie — painel")
+        self.zoom = self.load_zoom()
+        self.settings = QSettings(str(GEO_FILE), QSettings.Format.IniFormat)
+        self._geo_timer = QTimer(self)
+        self._geo_timer.setSingleShot(True)
+        self._geo_timer.timeout.connect(self.save_geometry)
+        self.restored = False
+        geometry = self.settings.value("geometry")
+        if geometry is not None:
+            self.restored = bool(self.restoreGeometry(geometry))
+        if not self.restored:
+            self.resize(BASE_WIDTH, BASE_HEIGHT)
+        self.setStyleSheet(stylesheet(self.zoom))
+        self._last_status_update = 0.0
+        self._last_stats = 0.0
+        self._reply_text = ""
+        QApplication.instance().installEventFilter(self)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 14)
+        root.setSpacing(12)
+
+        header = QHBoxLayout()
+        title = QLabel("ÉLIE")
+        title.setObjectName("title")
+        header.addWidget(title)
+        header.addStretch(1)
+        self.dot = QLabel()
+        self.dot.setFixedSize(14, 14)
+        self.dot.setStyleSheet("background-color: #2ecc71; border-radius: 7px;")
+        header.addWidget(self.dot)
+        self.state_label = QLabel("Ocioso")
+        self.state_label.setStyleSheet("font-weight: 700;")
+        header.addWidget(self.state_label)
+        root.addLayout(header)
+
+        voice_row = QHBoxLayout()
+        self.voice_label = QLabel("Voz ligada")
+        self.voice_label.setStyleSheet("color: #2ecc71; font-weight: 700;")
+        voice_row.addWidget(self.voice_label)
+        voice_row.addStretch(1)
+        self.voice_button = QPushButton("Silenciar voz")
+        self.voice_button.clicked.connect(self.toggle_voice)
+        voice_row.addWidget(self.voice_button)
+        root.addLayout(voice_row)
+
+        self.session_label = QLabel("Sessão: —")
+        self.session_label.setObjectName("hint")
+        root.addWidget(self.session_label)
+
+        prompt_card, prompt_layout = self.card("ÚLTIMO PEDIDO")
+        self.prompt_label = QLabel("—")
+        self.prompt_label.setObjectName("prompt")
+        self.prompt_label.setWordWrap(True)
+        self.prompt_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.prompt_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.prompt_label.setMinimumHeight(52)
+        prompt_layout.addWidget(self.prompt_label)
+        root.addWidget(prompt_card)
+
+        reply_card, reply_layout = self.card("ÚLTIMA RESPOSTA")
+        self.reply_box = QPlainTextEdit()
+        self.reply_box.setObjectName("reply")
+        self.reply_box.setReadOnly(True)
+        self.reply_box.setMinimumHeight(220)
+        self.reply_box.setPlainText("Aguardando o primeiro pedido…")
+        reply_layout.addWidget(self.reply_box)
+        root.addWidget(reply_card, 1)
+
+        stats = QHBoxLayout()
+        stats.addWidget(self.stat_block("CPU", "cpu"))
+        stats.addWidget(self.stat_block("RAM", "ram"))
+        root.addLayout(stats)
+
+        hint = QLabel(
+            "Ctrl+Scroll: tamanho da resposta  ·  Ctrl+0: 100%  ·  F9: voz  ·  F12: ouvir  ·  Fn+F12: texto"
+        )
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        root.addWidget(hint)
+
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.refresh)
+        self.timer.start(500)
+        self.refresh()
+
+    def save_geometry(self) -> None:
+        self.settings.setValue("geometry", self.saveGeometry())
+        self.settings.sync()
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        self._geo_timer.start(500)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._geo_timer.start(500)
+
+    def closeEvent(self, event):
+        self.save_geometry()
+        super().closeEvent(event)
+
+    def load_zoom(self) -> float:
+        try:
+            value = float(ZOOM_FILE.read_text(encoding="utf-8").strip())
+            return max(0.8, min(4.0, value))
+        except Exception:
+            return 1.0
+
+    def save_zoom(self) -> None:
+        try:
+            ZOOM_FILE.write_text(f"{self.zoom:.2f}", encoding="utf-8")
+        except Exception:
+            pass
+
+    def set_zoom(self, value: float) -> None:
+        value = max(0.8, min(4.0, round(value, 2)))
+        if abs(value - self.zoom) < 0.001:
+            return
+        self.zoom = value
+        self.setStyleSheet(stylesheet(self.zoom))
+        self.save_zoom()
+
+    def change_zoom(self, delta: float) -> None:
+        self.set_zoom(self.zoom + delta)
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Wheel and (
+            event.modifiers() & Qt.KeyboardModifier.ControlModifier
+        ):
+            delta = event.angleDelta().y()
+            if delta:
+                self.change_zoom(0.1 if delta > 0 else -0.1)
+            return True
+        return super().eventFilter(obj, event)
+
+    def keyPressEvent(self, event):
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            if event.key() in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
+                self.change_zoom(0.1)
+                return
+            if event.key() == Qt.Key.Key_Minus:
+                self.change_zoom(-0.1)
+                return
+            if event.key() == Qt.Key.Key_0:
+                self.set_zoom(1.0)
+                return
+        super().keyPressEvent(event)
+
+    def card(self, title_text: str):
+        card = QFrame()
+        card.setObjectName("card")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(6)
+        title = QLabel(title_text)
+        title.setObjectName("cardTitle")
+        layout.addWidget(title)
+        return card, layout
+
+    def stat_block(self, title_text: str, key: str) -> QFrame:
+        card, layout = self.card(title_text)
+        bar = QProgressBar()
+        bar.setRange(0, 100)
+        bar.setTextVisible(False)
+        bar.setFixedHeight(10)
+        layout.addWidget(bar)
+        value = QLabel("—")
+        value.setStyleSheet("color: #9aa4ad; font-size: 11px;")
+        layout.addWidget(value)
+        if key == "cpu":
+            self.cpu_bar, self.cpu_value = bar, value
+        else:
+            self.ram_bar, self.ram_value = bar, value
+        return card
+
+    def read_status(self) -> dict:
+        try:
+            return json.loads(STATUS_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+
+    def toggle_voice(self) -> None:
+        if MUTED_FILE.exists():
+            MUTED_FILE.unlink(missing_ok=True)
+        else:
+            MUTED_FILE.touch()
+        self.refresh()
+
+    def refresh(self) -> None:
+        status = self.read_status()
+        muted = MUTED_FILE.exists()
+
+        state = status.get("state", "idle")
+        label, color = STATES.get(state, (state or "Ocioso", "#8b949e"))
+        if muted and state not in {"error"}:
+            label = f"{label} · mudo"
+        self.state_label.setText(label)
+        self.state_label.setStyleSheet(f"font-weight: 700; color: {color};")
+
+        self.dot.setStyleSheet(
+            f"background-color: {'#e74c3c' if muted else '#2ecc71'}; border-radius: 7px;"
+        )
+        self.voice_label.setText("Voz desligada" if muted else "Voz ligada")
+        self.voice_label.setStyleSheet(
+            f"color: {'#e74c3c' if muted else '#2ecc71'}; font-weight: 700;"
+        )
+        self.voice_button.setText("Ativar voz" if muted else "Silenciar voz")
+
+        prompt = status.get("prompt") or "—"
+        self.prompt_label.setText(str(prompt))
+
+        reply = status.get("reply") or ""
+        if status.get("error") and not reply:
+            reply = f"Erro: {status['error']}"
+        if reply != self._reply_text:
+            self._reply_text = reply
+            self.reply_box.setPlainText(reply or "Aguardando o primeiro pedido…")
+
+        session = status.get("session") or "—"
+        self.session_label.setText(f"Sessão: {session}")
+
+        now = time.monotonic()
+        if now - self._last_stats >= 1.0:
+            self._last_stats = now
+            cpu = psutil.cpu_percent(interval=None)
+            ram = psutil.virtual_memory().percent
+            self.cpu_bar.setValue(int(cpu))
+            self.ram_bar.setValue(int(ram))
+            self.cpu_value.setText(f"{cpu:.0f}%")
+            self.ram_value.setText(f"{ram:.0f}%")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Painel do Élie (PyQt6)")
+    parser.add_argument("--screen", type=int, help="monitor (1 = primeiro, 2 = segundo...)")
+    parser.add_argument("--fullscreen", action="store_true", help="tela cheia no monitor escolhido")
+    parser.add_argument("--always-on-top", action="store_true", help="manter acima das janelas")
+    parser.add_argument("--screen-name", help="nome do monitor (ex.: DP-2)")
+    parser.add_argument("--screen-wait", type=float, default=15.0, help="segundos esperando o monitor aparecer")
+    parser.add_argument("--screenshot", type=Path, help="salva um PNG e sai (para teste)")
+    parser.add_argument("--list-screens", action="store_true", help="lista os monitores e sai")
+    args = parser.parse_args()
+
+    app = QApplication(sys.argv)
+    app.setStyle("Fusion")
+
+    lock = None
+    if not args.screenshot and not args.list_screens:
+        lock = QLockFile(str(BASE / "dashboard.lock"))
+        lock.setStaleLockTime(0)
+        if not lock.tryLock(100):
+            print("Painel do Élie já está aberto.")
+            return
+
+    window = Dashboard()
+    if args.always_on_top:
+        window.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+
+    screens = app.screens()
+    if args.list_screens:
+        for index, item in enumerate(screens, 1):
+            geo = item.geometry()
+            print(f"{index}: {item.name()} {geo.width()}x{geo.height()}")
+        return
+
+    def find_screen(items):
+        if args.screen_name:
+            wanted = args.screen_name.lower()
+            for item in items:
+                if item.name().lower() == wanted:
+                    return item
+            for item in items:
+                if item.name().lower().startswith(wanted):
+                    return item
+        if args.screen and 1 <= args.screen <= len(items):
+            return items[args.screen - 1]
+        return None
+
+    explicit = bool(args.screen or args.screen_name)
+    screen = None
+    if explicit and not args.screenshot:
+        deadline = time.monotonic() + max(0.0, args.screen_wait)
+        while True:
+            screen = find_screen(app.screens())
+            if screen or time.monotonic() >= deadline:
+                break
+            app.processEvents()
+            time.sleep(0.25)
+    if screen is None:
+        screen = app.primaryScreen()
+
+    if args.screenshot:
+        window.show()
+        app.processEvents()
+        window.grab().save(str(args.screenshot))
+        return
+
+    force = explicit and screen is not None
+    if screen and (force or not window.restored):
+        window.setScreen(screen)
+        geo = screen.availableGeometry()
+        window.resize(
+            min(window.width(), geo.width() - 40),
+            min(window.height(), geo.height() - 80),
+        )
+
+    if args.fullscreen:
+        window.showFullScreen()
+    else:
+        window.show()
+        if screen and (force or not window.restored):
+            center = screen.availableGeometry().center()
+            window.move(
+                center.x() - window.width() // 2,
+                center.y() - window.height() // 2,
+            )
+
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,16 @@
+#!/bin/sh
+# Mata a instância antiga do painel e abre a nova em foreground (dev).
+set -u
+cd "$HOME/Projetos/elie" || exit 1
+
+for pid in $(pgrep -f "python.*elie-dashboard\.py" 2>/dev/null); do
+    kill "$pid" 2>/dev/null || true
+done
+sleep 0.4
+
+if [ "$#" -gt 0 ]; then
+    exec ./venv/bin/python ./elie-dashboard.py "$@"
+fi
+
+exec ./venv/bin/python ./elie-dashboard.py \
+    --screen-name DP-2 --screen 2 --screen-wait 5
