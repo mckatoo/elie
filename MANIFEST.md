@@ -20,6 +20,8 @@ O diretório de projetos (`/home/mckatoo/Projetos`) agora tem um link simbólico
 | `template_wake.py` | 155 | Casamento do gatilho “Élie” por MFCC + DTW |
 | `record.py` | 171 | Gravação dos templates do gatilho |
 | `README.md` | — | Documentação de uso |
+| `DEVELOPMENT.md` | — | Guia de desenvolvimento (reload, watchers, Git) |
+| `requirements.txt` | — | Dependências Python do projeto |
 
 ## Configuração, serviços e atalhos
 
@@ -35,6 +37,7 @@ O diretório de projetos (`/home/mckatoo/Projetos`) agora tem um link simbólico
 | `~/.local/bin/elie-voice` | Liga/desliga a voz |
 | `~/.local/bin/elie-record` | Grava templates do gatilho |
 | `~/.local/bin/elie-dashboard` | Abre o painel PyQt |
+| `scripts/elie-dashboard-dev` | Mata/abre o painel em foreground para desenvolvimento |
 
 ## Dados e estado
 
