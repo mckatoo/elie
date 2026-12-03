@@ -60,6 +60,7 @@ DEFAULTS = {
     "pronunciations": {
         "gitignore": "guit ignore",
         "github": "guit hub",
+        "genshin": "Guenshin",
         "git": "guit",
     },
     "beep": True,
