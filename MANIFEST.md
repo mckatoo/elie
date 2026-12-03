@@ -3,10 +3,10 @@
 Tudo o que foi escrito para o Élie está em:
 
 ```
-/home/mckatoo/.local/share/opencode-elie
+~/.local/share/opencode-elie
 ```
 
-O diretório de projetos (`/home/mckatoo/Projetos`) agora tem um link simbólico
+O diretório de projetos (`~/Projetos`) agora tem um link simbólico
 `elie` apontando para a pasta acima.
 
 ## Fontes (código nosso)
