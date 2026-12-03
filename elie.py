@@ -235,6 +235,18 @@ class Speaker:
             mp3.unlink(missing_ok=True)
 
 
+EMOJI_PATTERN = re.compile(
+    "["
+    "\U0001F000-\U0001FAFF"  # emoticons, pictogramas, bandeiras, tons de pele
+    "\U00002600-\U000027BF"  # símbolos e dingbats (👍, ✅, ❌, ❤, ...)
+    "\U0000FE00-\U0000FE0F"  # variation selectors
+    "\U0000200D"             # zero-width joiner
+    "\U000020E3"             # keycap
+    "]+",
+    flags=re.UNICODE,
+)
+
+
 def clean_for_speech(text: str, max_chars: int) -> str:
     text = re.sub(r"```.*?```", " ", text, flags=re.S)
     text = re.sub(r"`([^`]*)`", r"\1", text)
@@ -242,6 +254,7 @@ def clean_for_speech(text: str, max_chars: int) -> str:
     text = re.sub(r"https?://\S+", " ", text)
     text = re.sub(r"(?m)^\s{0,3}#{1,6}\s*", "", text)
     text = re.sub(r"[*_>|#~]+", " ", text)
+    text = EMOJI_PATTERN.sub(" ", text)
     text = re.sub(r"\s+", " ", text).strip()
     if len(text) > max_chars:
         text = text[:max_chars].rsplit(" ", 1)[0] + "..."
