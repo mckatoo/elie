@@ -63,21 +63,20 @@ mas não fala nada — e não repete respostas antigas ao religar.
 
 ### Pronúncia de termos técnicos
 
-O texto mantém a grafia normal; só a fala é ajustada pelo mapa
-`pronunciations` do `config.json`:
+A voz padrão é `pt-BR-ThalitaMultilingualNeural`, que fala português e inglês.
+Termos como `stylesheet`, `padding`, `git`, `gitignore` e `GitHub` são lidos
+com pronúncia inglesa natural, sem mapa.
+
+O mapa `pronunciations` fica para nomes próprios/termos que a voz ainda erre:
 
 ```json
 "pronunciations": {
-  "gitignore": "guit ignore",
-  "github": "guit hub",
   "genshin": "Guenshin",
-  "mckatoo": "m c cato o",
-  "git": "guit"
+  "mckatoo": "m c cato o"
 }
 ```
 
-Assim “git” aparece escrito como `git`, mas o TTS fala “guit”. Emojis
-(👍, ✅, ❌ etc.) são removidos apenas da fala; no texto continuam.
+Emojis (👍, ✅, ❌ etc.) são removidos apenas da fala; no texto continuam.
 
 Para adicionar um termo, edite `pronunciations` no `config.json` (só o termo
 novo; os padrões são mesclados), valide com `jq . ~/.config/opencode-elie/config.json`,
