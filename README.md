@@ -63,16 +63,18 @@ mas não fala nada — e não repete respostas antigas ao religar.
 
 ### Pronúncia de termos técnicos
 
-A voz padrão é `pt-BR-ThalitaMultilingualNeural`, que fala português e inglês.
-Termos como `stylesheet`, `padding`, `git`, `gitignore` e `GitHub` são lidos
-com pronúncia inglesa natural, sem mapa.
-
-O mapa `pronunciations` fica para nomes próprios/termos que a voz ainda erre:
+A voz padrão é `pt-BR-FranciscaNeural`. Como ela é pt-BR, usamos o mapa
+`pronunciations` para aproximar termos ingleses:
 
 ```json
 "pronunciations": {
+  "gitignore": "guit ignore",
+  "github": "guit hub",
+  "stylesheet": "stailexit",
+  "padding": "péding",
   "genshin": "Guenshin",
-  "mckatoo": "m c cato o"
+  "mckatoo": "m c cato o",
+  "git": "guit"
 }
 ```
 
