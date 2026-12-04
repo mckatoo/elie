@@ -13,9 +13,9 @@ O diretório de projetos (`~/Projetos`) agora tem um link simbólico
 
 | Arquivo | Linhas | Função |
 |---|---:|---|
-| `elie.py` | 1182 | Daemon principal: escuta, template, whisper, socket, atalhos, mute, monitor global, envio ao OpenCode |
-| `elie-textbox.py` | 331 | Caixa multilinha do Fn+F12, com imagens, miniaturas e botão × por imagem |
-| `elie-dashboard.py` | 428 | Painel PyQt no segundo monitor (status, prompt, resposta, CPU/RAM, zoom) |
+| `elie.py` | 1269 | Daemon principal: escuta, template, whisper, socket, atalhos, mute, monitor global, envio ao OpenCode |
+| `elie-textbox.py` | 647 | Caixa de pedido do Fn+F12 no estilo do composer do OpenCode, com ditado, imagens e botão × por anexo |
+| `elie-dashboard.py` | 581 | Painel PyQt no segundo monitor (status, prompt, resposta, CPU/RAM, zoom) |
 | `elie-tray.py` | 182 | Ícone verde/vermelho no system tray (StatusNotifierItem) |
 | `template_wake.py` | 155 | Casamento do gatilho “Élie” por MFCC + DTW |
 | `record.py` | 171 | Gravação dos templates do gatilho |
