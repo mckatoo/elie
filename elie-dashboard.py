@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -21,9 +22,10 @@ from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
-    QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -75,14 +77,27 @@ QLabel#prompt {
     color: #e6e6e6;
     font-size: @@PROMPT@@px;
 }
-QPlainTextEdit {
+QLabel#replyProse {
+    color: #e6e6e6;
+    font-size: @@PROSE@@px;
+}
+QFrame#codeBlock {
+    background-color: #141414;
+    border: 1px solid #3a3a3a;
+    border-radius: 8px;
+}
+QLabel#codeText {
+    background: transparent;
+    color: #b4b4b4;
+    font-family: "JetBrains Mono", "Noto Sans Mono", monospace;
+    font-size: @@CODE@@px;
+}
+QScrollArea#replyScroll {
     background: transparent;
     border: none;
-    color: #d8dee4;
-    font-family: "JetBrains Mono", "Noto Sans Mono", monospace;
 }
-QPlainTextEdit#reply {
-    font-size: @@REPLY@@px;
+QWidget#replyContent {
+    background: transparent;
 }
 QPushButton {
     background-color: #2d3339;
@@ -113,13 +128,15 @@ BASE_HEIGHT = 680
 
 
 def stylesheet(scale: float) -> str:
-    reply = str(max(8, round(13 * scale)))
+    prose = str(max(8, round(14 * scale)))
+    code = str(max(8, round(13 * scale)))
     return (
         STYLE_TEMPLATE.replace("@@BASE@@", "13")
         .replace("@@TITLE@@", "24")
         .replace("@@SMALL@@", "11")
         .replace("@@PROMPT@@", "14")
-        .replace("@@REPLY@@", reply)
+        .replace("@@PROSE@@", prose)
+        .replace("@@CODE@@", code)
         .replace("@@TINY@@", "9")
     )
 
@@ -191,13 +208,22 @@ class Dashboard(QWidget):
         root.addWidget(prompt_card)
 
         reply_card, reply_layout = self.card("ÚLTIMA RESPOSTA")
-        self.reply_box = QPlainTextEdit()
-        self.reply_box.setObjectName("reply")
-        self.reply_box.setReadOnly(True)
-        self.reply_box.setMinimumHeight(220)
-        self.reply_box.setPlainText("Aguardando o primeiro pedido…")
-        reply_layout.addWidget(self.reply_box)
+        self.reply_scroll = QScrollArea()
+        self.reply_scroll.setObjectName("replyScroll")
+        self.reply_scroll.setWidgetResizable(True)
+        self.reply_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.reply_scroll.setMinimumHeight(220)
+        self.reply_scroll.viewport().setStyleSheet("background: transparent;")
+        self.reply_content = QWidget()
+        self.reply_content.setObjectName("replyContent")
+        self.reply_layout = QVBoxLayout(self.reply_content)
+        self.reply_layout.setContentsMargins(0, 0, 0, 0)
+        self.reply_layout.setSpacing(10)
+        self.reply_scroll.setWidget(self.reply_content)
+        reply_layout.addWidget(self.reply_scroll)
         root.addWidget(reply_card, 1)
+        self._reply_text = "Aguardando o primeiro pedido…"
+        self.render_reply(self._reply_text)
 
         stats = QHBoxLayout()
         stats.addWidget(self.stat_block("CPU", "cpu"))
@@ -280,6 +306,58 @@ class Dashboard(QWidget):
                 return
         super().keyPressEvent(event)
 
+    def clear_reply(self) -> None:
+        while self.reply_layout.count():
+            item = self.reply_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
+
+    def add_prose(self, text: str) -> None:
+        label = QLabel(text)
+        label.setObjectName("replyProse")
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        label.setWordWrap(True)
+        label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        self.reply_layout.addWidget(label)
+
+    def add_code(self, text: str) -> None:
+        frame = QFrame()
+        frame.setObjectName("codeBlock")
+        layout = QVBoxLayout(frame)
+        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setSpacing(0)
+        label = QLabel(text)
+        label.setObjectName("codeText")
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        label.setWordWrap(True)
+        label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        layout.addWidget(label)
+        self.reply_layout.addWidget(frame)
+
+    def render_reply(self, text: str) -> None:
+        self.clear_reply()
+        text = text or "Aguardando o primeiro pedido…"
+        pattern = re.compile(r"```[^\n]*\n(.*?)```", re.S)
+        position = 0
+        for match in pattern.finditer(text):
+            prose = text[position : match.start()]
+            if prose.strip():
+                self.add_prose(prose.strip("\n"))
+            code = match.group(1).rstrip("\n")
+            if code.strip():
+                self.add_code(code)
+            position = match.end()
+        tail = text[position:]
+        if tail.strip():
+            self.add_prose(tail.strip("\n"))
+        self.reply_layout.addStretch(1)
+        self.reply_scroll.verticalScrollBar().setValue(0)
+
     def card(self, title_text: str):
         card = QFrame()
         card.setObjectName("card")
@@ -348,7 +426,7 @@ class Dashboard(QWidget):
             reply = f"Erro: {status['error']}"
         if reply != self._reply_text:
             self._reply_text = reply
-            self.reply_box.setPlainText(reply or "Aguardando o primeiro pedido…")
+            self.render_reply(reply or "Aguardando o primeiro pedido…")
 
         session = status.get("session") or "—"
         self.session_label.setText(f"Sessão: {session}")
