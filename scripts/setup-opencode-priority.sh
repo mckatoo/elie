@@ -10,6 +10,7 @@ cat > "$RULE" <<'EOF'
 { "name": "ai.opencode", "type": "Heavy_CPU" }
 { "name": "OpenCode", "type": "Heavy_CPU" }
 { "name": "opencode-cli", "type": "Heavy_CPU" }
+{ "name": "opencode-pty", "type": "Heavy_CPU" }
 { "name": "opencode", "type": "Heavy_CPU" }
 EOF
 
