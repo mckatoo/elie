@@ -15,8 +15,8 @@ import time
 from pathlib import Path
 
 import psutil
-from PyQt6.QtCore import QEvent, QLockFile, QSettings, Qt, QTimer
-from PyQt6.QtGui import QFont
+from PyQt6.QtCore import QEvent, QLockFile, QSettings, QSize, Qt, QTimer
+from PyQt6.QtGui import QFont, QIcon
 from PyQt6.QtWidgets import (
     QApplication,
     QFrame,
@@ -26,6 +26,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -91,6 +92,16 @@ QLabel#codeText {
     color: #b4b4b4;
     font-family: "JetBrains Mono", "Noto Sans Mono", monospace;
     font-size: @@CODE@@px;
+}
+QToolButton#copyCode {
+    background-color: #23282d;
+    border: 1px solid #3a4148;
+    border-radius: 6px;
+    color: #d8dee4;
+    font-size: 14px;
+}
+QToolButton#copyCode:hover {
+    background-color: #2d3339;
 }
 QScrollArea#replyScroll {
     background: transparent;
@@ -328,8 +339,32 @@ class Dashboard(QWidget):
         frame = QFrame()
         frame.setObjectName("codeBlock")
         layout = QVBoxLayout(frame)
-        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setContentsMargins(16, 10, 16, 12)
         layout.setSpacing(0)
+
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 6)
+        top.addStretch(1)
+        copy_button = QToolButton()
+        copy_button.setObjectName("copyCode")
+        copy_button.setText("⧉")
+        copy_button.setToolTip("Copiar código")
+        copy_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        copy_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        copy_button.setFixedSize(22, 22)
+        icon = QIcon.fromTheme("edit-copy")
+        if not icon.isNull():
+            copy_button.setIcon(icon)
+            copy_button.setIconSize(QSize(14, 14))
+            copy_button.setText("")
+        copy_button.clicked.connect(
+            lambda checked=False, value=text, button=copy_button: self.copy_code(
+                value, button
+            )
+        )
+        top.addWidget(copy_button)
+        layout.addLayout(top)
+
         label = QLabel(text)
         label.setObjectName("codeText")
         label.setTextFormat(Qt.TextFormat.PlainText)
@@ -338,6 +373,18 @@ class Dashboard(QWidget):
         label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         layout.addWidget(label)
         self.reply_layout.addWidget(frame)
+
+    def copy_code(self, text: str, button: QToolButton) -> None:
+        QApplication.clipboard().setText(text)
+        button.setToolTip("Copiado!")
+
+        def reset() -> None:
+            try:
+                button.setToolTip("Copiar código")
+            except RuntimeError:
+                pass
+
+        QTimer.singleShot(1500, reset)
 
     def render_reply(self, text: str) -> None:
         self.clear_reply()
