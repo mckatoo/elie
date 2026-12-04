@@ -14,8 +14,8 @@ import time
 from pathlib import Path
 
 import psutil
-from PyQt6.QtCore import QEvent, QLockFile, QSettings, QSize, Qt, QTimer
-from PyQt6.QtGui import QFont, QIcon
+from PyQt6.QtCore import QEvent, QLockFile, QSettings, Qt, QTimer
+from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QApplication,
     QFrame,
@@ -24,7 +24,6 @@ from PyQt6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -83,21 +82,7 @@ QPlainTextEdit {
     font-family: "JetBrains Mono", "Noto Sans Mono", monospace;
 }
 QPlainTextEdit#reply {
-    background-color: #1b2025;
-    border: 1px solid #3a4148;
-    border-radius: 8px;
-    padding: 10px 38px 10px 12px;
     font-size: @@REPLY@@px;
-}
-QToolButton#copyReply {
-    background-color: #23282d;
-    border: 1px solid #3a4148;
-    border-radius: 6px;
-    color: #d8dee4;
-    font-size: 15px;
-}
-QToolButton#copyReply:hover {
-    background-color: #2d3339;
 }
 QPushButton {
     background-color: #2d3339;
@@ -212,22 +197,6 @@ class Dashboard(QWidget):
         self.reply_box.setMinimumHeight(220)
         self.reply_box.setPlainText("Aguardando o primeiro pedido…")
         reply_layout.addWidget(self.reply_box)
-
-        self.copy_button = QToolButton(self.reply_box)
-        self.copy_button.setObjectName("copyReply")
-        self.copy_button.setText("⧉")
-        self.copy_button.setToolTip("Copiar resposta")
-        self.copy_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.copy_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.copy_button.setFixedSize(24, 24)
-        icon = QIcon.fromTheme("edit-copy")
-        if not icon.isNull():
-            self.copy_button.setIcon(icon)
-            self.copy_button.setIconSize(QSize(16, 16))
-            self.copy_button.setText("")
-        self.copy_button.clicked.connect(self.copy_reply)
-        self.reply_box.installEventFilter(self)
-        QTimer.singleShot(0, self.position_copy_button)
         root.addWidget(reply_card, 1)
 
         stats = QHBoxLayout()
@@ -289,9 +258,6 @@ class Dashboard(QWidget):
         self.set_zoom(self.zoom + delta)
 
     def eventFilter(self, obj, event):
-        reply_box = getattr(self, "reply_box", None)
-        if reply_box is not None and obj is reply_box and event.type() == QEvent.Type.Resize:
-            self.position_copy_button()
         if event.type() == QEvent.Type.Wheel and (
             event.modifiers() & Qt.KeyboardModifier.ControlModifier
         ):
@@ -353,23 +319,6 @@ class Dashboard(QWidget):
         else:
             MUTED_FILE.touch()
         self.refresh()
-
-    def position_copy_button(self) -> None:
-        if hasattr(self, "copy_button"):
-            self.copy_button.move(
-                self.reply_box.width() - self.copy_button.width() - 10, 8
-            )
-
-    def copy_reply(self) -> None:
-        text = self.reply_box.toPlainText().strip()
-        if not text:
-            return
-        QApplication.clipboard().setText(text)
-        self.copy_button.setToolTip("Copiado!")
-        QTimer.singleShot(1500, self._reset_copy_tooltip)
-
-    def _reset_copy_tooltip(self) -> None:
-        self.copy_button.setToolTip("Copiar resposta")
 
     def refresh(self) -> None:
         status = self.read_status()
