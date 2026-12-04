@@ -61,6 +61,7 @@ DEFAULTS = {
         "gitignore": "guit ignore",
         "github": "guit hub",
         "genshin": "Guenshin",
+        "mckatoo": "m c cato o",
         "git": "guit",
     },
     "beep": True,
