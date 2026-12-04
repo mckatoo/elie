@@ -71,6 +71,7 @@ O texto mantém a grafia normal; só a fala é ajustada pelo mapa
   "gitignore": "guit ignore",
   "github": "guit hub",
   "genshin": "Guenshin",
+  "mckatoo": "m c cato o",
   "git": "guit"
 }
 ```
