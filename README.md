@@ -70,7 +70,7 @@ A voz padrão é `pt-BR-FranciscaNeural`. Como ela é pt-BR, usamos o mapa
 "pronunciations": {
   "gitignore": "guit ignore",
   "github": "guit hub",
-  "stylesheet": "stailexit",
+  "stylesheet": "stailesheet",
   "padding": "péding",
   "genshin": "Guenshin",
   "mckatoo": "m c cato o",

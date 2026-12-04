@@ -60,7 +60,7 @@ DEFAULTS = {
     "pronunciations": {
         "gitignore": "guit ignore",
         "github": "guit hub",
-        "stylesheet": "stailexit",
+        "stylesheet": "stailesheet",
         "padding": "péding",
         "genshin": "Guenshin",
         "mckatoo": "m c cato o",
