@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 import time
 from pathlib import Path
@@ -110,6 +109,13 @@ QScrollArea#replyScroll {
 QWidget#replyContent {
     background: transparent;
 }
+QScrollArea#promptScroll {
+    background: transparent;
+    border: none;
+}
+QWidget#promptContent {
+    background: transparent;
+}
 QPushButton {
     background-color: #2d3339;
     border: 1px solid #3a4148;
@@ -139,18 +145,57 @@ BASE_HEIGHT = 680
 
 
 def stylesheet(scale: float) -> str:
+    prompt = str(max(9, round(14 * scale)))
     prose = str(max(8, round(14 * scale)))
     code = str(max(8, round(13 * scale)))
     return (
         STYLE_TEMPLATE.replace("@@BASE@@", "13")
         .replace("@@TITLE@@", "24")
         .replace("@@SMALL@@", "11")
-        .replace("@@PROMPT@@", "14")
+        .replace("@@PROMPT@@", prompt)
         .replace("@@PROSE@@", prose)
         .replace("@@CODE@@", code)
         .replace("@@TINY@@", "9")
     )
 
+
+
+def split_code_blocks(text: str) -> list[tuple[str, str]]:
+    """Separa prosa e blocos cercados por três crases.
+
+    Aceita tanto o formato multi-linha quanto ```comando``` na mesma linha.
+    """
+    parts: list[tuple[str, str]] = []
+    position = 0
+    while position < len(text):
+        start = text.find("```", position)
+        if start < 0:
+            parts.append(("text", text[position:]))
+            break
+        if start > position:
+            parts.append(("text", text[position:start]))
+        line_end = text.find("\n", start)
+        if line_end < 0:
+            close = text.find("```", start + 3)
+            if close < 0:
+                parts.append(("text", text[start:]))
+                break
+            parts.append(("code", text[start + 3 : close]))
+            position = close + 3
+            continue
+        header = text[start + 3 : line_end]
+        close_in_header = header.find("```")
+        if close_in_header >= 0:
+            parts.append(("code", header[:close_in_header]))
+            position = start + 3 + close_in_header + 3
+            continue
+        close = text.find("```", line_end + 1)
+        if close < 0:
+            parts.append(("text", text[start:]))
+            break
+        parts.append(("code", text[line_end + 1 : close].rstrip("\n")))
+        position = close + 3
+    return parts
 
 
 class Dashboard(QWidget):
@@ -207,16 +252,22 @@ class Dashboard(QWidget):
         root.addWidget(self.session_label)
 
         prompt_card, prompt_layout = self.card("ÚLTIMO PEDIDO")
-        self.prompt_label = QLabel("—")
-        self.prompt_label.setObjectName("prompt")
-        self.prompt_label.setWordWrap(True)
-        self.prompt_label.setTextFormat(Qt.TextFormat.PlainText)
-        self.prompt_label.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-        )
-        self.prompt_label.setMinimumHeight(52)
-        prompt_layout.addWidget(self.prompt_label)
+        prompt_card.setFixedHeight(150)
+        self.prompt_scroll = QScrollArea()
+        self.prompt_scroll.setObjectName("promptScroll")
+        self.prompt_scroll.setWidgetResizable(True)
+        self.prompt_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.prompt_scroll.viewport().setStyleSheet("background: transparent;")
+        self.prompt_content = QWidget()
+        self.prompt_content.setObjectName("promptContent")
+        self.prompt_layout = QVBoxLayout(self.prompt_content)
+        self.prompt_layout.setContentsMargins(0, 0, 0, 0)
+        self.prompt_layout.setSpacing(6)
+        self.prompt_scroll.setWidget(self.prompt_content)
+        prompt_layout.addWidget(self.prompt_scroll)
         root.addWidget(prompt_card)
+        self._prompt_text = ""
+        self.render_prompt("—")
 
         reply_card, reply_layout = self.card("ÚLTIMA RESPOSTA")
         self.reply_scroll = QScrollArea()
@@ -242,7 +293,7 @@ class Dashboard(QWidget):
         root.addLayout(stats)
 
         hint = QLabel(
-            "Ctrl+Scroll: tamanho da resposta  ·  Ctrl+0: 100%  ·  F9: voz  ·  F12: ouvir  ·  Fn+F12: texto"
+            "Ctrl+Scroll: tamanho do texto  ·  Ctrl+0: 100%  ·  F9: voz  ·  F12: ouvir  ·  Fn+F12: texto"
         )
         hint.setObjectName("hint")
         hint.setWordWrap(True)
@@ -326,26 +377,33 @@ class Dashboard(QWidget):
                 widget.setParent(None)
                 widget.deleteLater()
 
-    def add_prose(self, text: str) -> None:
+    def add_prose(self, text: str, layout: QVBoxLayout | None = None, object_name: str = "replyProse") -> None:
+        target = layout if layout is not None else self.reply_layout
         label = QLabel(text)
-        label.setObjectName("replyProse")
+        label.setObjectName(object_name)
         label.setTextFormat(Qt.TextFormat.PlainText)
         label.setWordWrap(True)
         label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
-        self.reply_layout.addWidget(label)
+        target.addWidget(label)
 
-    def add_code(self, text: str) -> None:
+    def add_code(self, text: str, layout: QVBoxLayout | None = None) -> None:
+        target = layout if layout is not None else self.reply_layout
         frame = QFrame()
         frame.setObjectName("codeBlock")
-        layout = QVBoxLayout(frame)
-        layout.setContentsMargins(16, 10, 16, 12)
-        layout.setSpacing(0)
+        box = QHBoxLayout(frame)
+        box.setContentsMargins(16, 8, 12, 10)
+        box.setSpacing(6)
 
-        top = QHBoxLayout()
-        top.setContentsMargins(0, 0, 0, 6)
-        top.addStretch(1)
-        copy_button = QToolButton()
+        label = QLabel(text)
+        label.setObjectName("codeText")
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        label.setWordWrap(True)
+        label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        box.addWidget(label, 1)
+
+        copy_button = QToolButton(frame)
         copy_button.setObjectName("copyCode")
         copy_button.setText("⧉")
         copy_button.setToolTip("Copiar código")
@@ -362,17 +420,8 @@ class Dashboard(QWidget):
                 value, button
             )
         )
-        top.addWidget(copy_button)
-        layout.addLayout(top)
-
-        label = QLabel(text)
-        label.setObjectName("codeText")
-        label.setTextFormat(Qt.TextFormat.PlainText)
-        label.setWordWrap(True)
-        label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
-        layout.addWidget(label)
-        self.reply_layout.addWidget(frame)
+        box.addWidget(copy_button, 0, Qt.AlignmentFlag.AlignTop)
+        target.addWidget(frame)
 
     def copy_code(self, text: str, button: QToolButton) -> None:
         QApplication.clipboard().setText(text)
@@ -389,21 +438,35 @@ class Dashboard(QWidget):
     def render_reply(self, text: str) -> None:
         self.clear_reply()
         text = text or "Aguardando o primeiro pedido…"
-        pattern = re.compile(r"```[^\n]*\n(.*?)```", re.S)
-        position = 0
-        for match in pattern.finditer(text):
-            prose = text[position : match.start()]
-            if prose.strip():
-                self.add_prose(prose.strip("\n"))
-            code = match.group(1).rstrip("\n")
-            if code.strip():
-                self.add_code(code)
-            position = match.end()
-        tail = text[position:]
-        if tail.strip():
-            self.add_prose(tail.strip("\n"))
+        for kind, value in split_code_blocks(text):
+            if kind == "code":
+                if value.strip():
+                    self.add_code(value)
+            elif value.strip():
+                self.add_prose(value.strip("\n"))
         self.reply_layout.addStretch(1)
         self.reply_scroll.verticalScrollBar().setValue(0)
+
+    def clear_prompt(self) -> None:
+        while self.prompt_layout.count():
+            item = self.prompt_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
+
+    def render_prompt(self, text: str) -> None:
+        self.clear_prompt()
+        text = text or "—"
+        for kind, value in split_code_blocks(text):
+            if kind == "code":
+                if value.strip():
+                    self.add_code(value, self.prompt_layout)
+            elif value.strip():
+                self.add_prose(value.strip("\n"), self.prompt_layout, "prompt")
+        self.prompt_layout.addStretch(1)
+        self.prompt_scroll.verticalScrollBar().setValue(0)
 
     def card(self, title_text: str):
         card = QFrame()
@@ -465,8 +528,10 @@ class Dashboard(QWidget):
         )
         self.voice_button.setText("Ativar voz" if muted else "Silenciar voz")
 
-        prompt = status.get("prompt") or "—"
-        self.prompt_label.setText(str(prompt))
+        prompt = str(status.get("prompt") or "—")
+        if prompt != self._prompt_text:
+            self._prompt_text = prompt
+            self.render_prompt(prompt)
 
         reply = status.get("reply") or ""
         if status.get("error") and not reply:
