@@ -219,6 +219,24 @@ class Speaker:
         communicate = edge_tts.Communicate(text, self.cfg["ttsVoice"], rate=self.cfg["ttsRate"])
         await communicate.save(str(path))
 
+    def _spawn_synth(self, text: str, path: Path) -> tuple[threading.Event, list[Exception]]:
+        """Sintetiza em segundo plano para a próxima parte já estar pronta."""
+        done = threading.Event()
+        errors: list[Exception] = []
+
+        def run() -> None:
+            try:
+                asyncio.run(self._synth(text, path))
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                if self._stop.is_set():
+                    path.unlink(missing_ok=True)
+                done.set()
+
+        threading.Thread(target=run, daemon=True).start()
+        return done, errors
+
     def speak(self, text: str) -> None:
         if is_muted():
             log.info("voz silenciada; resposta não falada")
@@ -230,30 +248,56 @@ class Speaker:
             return
         self._stop.clear()
         self.busy.set()
+        current_path: Path | None = None
+        next_path: Path | None = None
         try:
-            for chunk in chunks:
+            current_path = Path(tempfile.mkstemp(prefix="elie-", suffix=".mp3", dir="/tmp")[1])
+            done, errors = self._spawn_synth(chunks[0], current_path)
+            for index in range(len(chunks)):
+                # A primeira parte é aguardada; as seguintes já vêm sendo
+                # sintetizadas enquanto a anterior é reproduzida.
+                done.wait()
+                if errors:
+                    raise errors[0]
                 if self._stop.is_set():
                     break
-                mp3 = Path(tempfile.mkstemp(prefix="elie-", suffix=".mp3", dir="/tmp")[1])
-                try:
-                    asyncio.run(self._synth(chunk, mp3))
-                    if self._stop.is_set():
-                        break
-                    with self._lock:
-                        self._proc = subprocess.Popen(
-                            ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", str(mp3)],
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                        )
-                        proc = self._proc
-                    proc.wait()
-                finally:
-                    with self._lock:
-                        self._proc = None
-                    mp3.unlink(missing_ok=True)
+
+                next_path = None
+                next_done: threading.Event | None = None
+                next_errors: list[Exception] = []
+                if index + 1 < len(chunks):
+                    next_path = Path(
+                        tempfile.mkstemp(prefix="elie-", suffix=".mp3", dir="/tmp")[1]
+                    )
+                    next_done, next_errors = self._spawn_synth(chunks[index + 1], next_path)
+
+                with self._lock:
+                    self._proc = subprocess.Popen(
+                        ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", str(current_path)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    proc = self._proc
+                proc.wait()
+                with self._lock:
+                    self._proc = None
+                current_path.unlink(missing_ok=True)
+
+                if self._stop.is_set():
+                    break
+                if next_path is not None and next_done is not None:
+                    current_path = next_path
+                    done = next_done
+                    errors = next_errors
+                    next_path = None
         except Exception as exc:
             log.warning("falha ao falar resposta: %s", exc)
         finally:
+            with self._lock:
+                self._proc = None
+            for path in (current_path, next_path):
+                if path is not None:
+                    path.unlink(missing_ok=True)
             self.busy.clear()
 
 
