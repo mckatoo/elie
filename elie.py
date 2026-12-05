@@ -200,8 +200,10 @@ class Speaker:
         self.busy = threading.Event()
         self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
+        self._stop = threading.Event()
 
     def stop(self) -> None:
+        self._stop.set()
         with self._lock:
             proc = self._proc
         if proc and proc.poll() is None:
@@ -221,29 +223,38 @@ class Speaker:
         if is_muted():
             log.info("voz silenciada; resposta não falada")
             return
-        text = clean_for_speech(text, int(self.cfg["ttsMaxChars"]))
+        text = clean_for_speech(text)
         text = apply_pronunciations(text, self.cfg.get("pronunciations", {}))
-        if not text:
+        chunks = split_for_speech(text, int(self.cfg.get("ttsMaxChars", 600)))
+        if not chunks:
             return
+        self._stop.clear()
         self.busy.set()
-        mp3 = Path(tempfile.mkstemp(prefix="elie-", suffix=".mp3", dir="/tmp")[1])
         try:
-            asyncio.run(self._synth(text, mp3))
-            with self._lock:
-                self._proc = subprocess.Popen(
-                    ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", str(mp3)],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-                proc = self._proc
-            proc.wait()
+            for chunk in chunks:
+                if self._stop.is_set():
+                    break
+                mp3 = Path(tempfile.mkstemp(prefix="elie-", suffix=".mp3", dir="/tmp")[1])
+                try:
+                    asyncio.run(self._synth(chunk, mp3))
+                    if self._stop.is_set():
+                        break
+                    with self._lock:
+                        self._proc = subprocess.Popen(
+                            ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", str(mp3)],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+                        proc = self._proc
+                    proc.wait()
+                finally:
+                    with self._lock:
+                        self._proc = None
+                    mp3.unlink(missing_ok=True)
         except Exception as exc:
             log.warning("falha ao falar resposta: %s", exc)
         finally:
-            with self._lock:
-                self._proc = None
             self.busy.clear()
-            mp3.unlink(missing_ok=True)
 
 
 EMOJI_PATTERN = re.compile(
@@ -258,7 +269,7 @@ EMOJI_PATTERN = re.compile(
 )
 
 
-def clean_for_speech(text: str, max_chars: int) -> str:
+def clean_for_speech(text: str) -> str:
     text = re.sub(r"```.*?```", " ", text, flags=re.S)
     text = re.sub(r"`([^`]*)`", r"\1", text)
     text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)
@@ -266,10 +277,39 @@ def clean_for_speech(text: str, max_chars: int) -> str:
     text = re.sub(r"(?m)^\s{0,3}#{1,6}\s*", "", text)
     text = re.sub(r"[*_>|#~]+", " ", text)
     text = EMOJI_PATTERN.sub(" ", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    if len(text) > max_chars:
-        text = text[:max_chars].rsplit(" ", 1)[0] + "..."
-    return text
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def split_for_speech(text: str, max_chars: int) -> list[str]:
+    """Divide o texto em trechos faláveis, sem cortar no meio de uma frase."""
+    max_chars = max(80, max_chars)
+    if not text:
+        return []
+    if len(text) <= max_chars:
+        return [text]
+
+    chunks: list[str] = []
+    current = ""
+    for sentence in re.split(r"(?<=[.!?])\s+", text):
+        if len(current) + len(sentence) + (1 if current else 0) <= max_chars:
+            current = f"{current} {sentence}".strip()
+            continue
+        if current:
+            chunks.append(current)
+        if len(sentence) <= max_chars:
+            current = sentence
+            continue
+        current = ""
+        for word in sentence.split():
+            if len(current) + len(word) + (1 if current else 0) <= max_chars:
+                current = f"{current} {word}".strip()
+            else:
+                if current:
+                    chunks.append(current)
+                current = word
+    if current:
+        chunks.append(current)
+    return chunks
 
 
 class Api:
