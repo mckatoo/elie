@@ -60,6 +60,28 @@ nodemon --watch elie-dashboard.py --delay 0.5 --exec \
 
 Antes de usar um watcher, garanta que não há instância do autostart rodando.
 
+## Configuração versionada
+
+O `config.json` fica na raiz do repositório e é o único arquivo de configuração
+do serviço e da caixa de texto. Os caminhos usam `$HOME` (ou `~`), então não há
+caminhos absolutos de usuário no repositório.
+
+Para usar o arquivo do repositório no local padrão
+(`~/.config/opencode-elie/config.json`):
+
+```bash
+scripts/link-config.sh
+```
+
+O script:
+
+- faz backup de um `config.json` existente antes de substituí-lo;
+- cria um symlink para `config.json` do repositório;
+- respeita `XDG_CONFIG_HOME`.
+
+Depois de editar o config, reinicie o serviço (`systemctl --user restart
+opencode-elie`); a caixa de texto recarrega a cada Fn+F12.
+
 ## Git
 
 O fluxo é o mesmo de JS/TS:

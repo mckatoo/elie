@@ -168,6 +168,17 @@ journalctl --user -u opencode-elie -f      # ver transcrições ao vivo
 Para enviar ao OpenCode, troque `sendToSession` para `true` (e, se quiser
 respostas faladas, mantenha `speakReplies`).
 
+O `config.json` é versionado na raiz do repositório. Os caminhos usam `$HOME`
+em vez de caminhos absolutos; o serviço expande `$HOME`, `${HOME}` e `~` ao
+carregar. Para ligar a configuração local ao arquivo do repositório:
+
+```bash
+scripts/link-config.sh
+```
+
+O script faz backup de um `config.json` local existente antes de criar o
+symlink.
+
 ## Observações
 
 - O F12 é registrado no KGlobalAccel (KDE) automaticamente. Se falhar, crie um

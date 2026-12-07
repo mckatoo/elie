@@ -89,6 +89,24 @@ def norm(text: str) -> str:
     return text.lower()
 
 
+PATH_KEYS = (
+    "opencodeBin",
+    "whisperBin",
+    "whisperModel",
+    "voskModel",
+    "templateDir",
+    "backupPath",
+)
+
+
+def expand_config_paths(cfg: dict) -> dict:
+    for key in PATH_KEYS:
+        value = cfg.get(key)
+        if isinstance(value, str):
+            cfg[key] = os.path.expanduser(os.path.expandvars(value))
+    return cfg
+
+
 def load_config() -> dict:
     cfg = dict(DEFAULTS)
     try:
@@ -100,6 +118,7 @@ def load_config() -> dict:
             merged.update(data["pronunciations"])
             data["pronunciations"] = merged
         cfg.update(data)
+        expand_config_paths(cfg)
     except FileNotFoundError:
         pass
     except Exception as exc:  # config inválida não deve derrubar o serviço
