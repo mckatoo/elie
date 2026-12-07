@@ -145,6 +145,10 @@ def load_config() -> dict:
         cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     except Exception:
         pass
+    for key in ("opencodeBin", "whisperBin", "whisperModel", "voskModel", "templateDir", "backupPath"):
+        value = cfg.get(key)
+        if isinstance(value, str):
+            cfg[key] = os.path.expanduser(os.path.expandvars(value))
     return cfg
 
 
