@@ -180,6 +180,14 @@ respostas faladas, mantenha `speakReplies`).
 - Enquanto a resposta estiver sendo falada, o microfone é ignorado para não
   escutar a própria voz.
 
+## Como contribuir
+
+O fluxo de issues, o board Kanban, os critérios de **Backlog × A fazer** e a
+política de commits estão em [CONTRIBUTING.md](CONTRIBUTING.md).
+
+- Board: <https://github.com/users/mckatoo/projects/20>
+- Issues: <https://github.com/mckatoo/elie/issues>
+
 ## Licença
 
 Este projeto é distribuído sob a **GNU GPL v3.0**. Veja [LICENSE](LICENSE).
