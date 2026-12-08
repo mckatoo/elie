@@ -16,6 +16,7 @@ muted
 dashboard.ini
 dashboard-zoom
 dashboard.lock
+dashboard-*.lock
 
 # Logs e temporários
 *.log

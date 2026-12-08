@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -570,7 +571,14 @@ def main() -> None:
 
     lock = None
     if not args.screenshot and not args.list_screens:
-        lock = QLockFile(str(BASE / "dashboard.lock"))
+        # Uma instância por sessão gráfica: permite o painel coexistir entre
+        # uma sessão Xfce e uma sessão KDE abertas ao mesmo tempo.
+        session = (
+            os.environ.get("XDG_SESSION_ID")
+            or os.environ.get("DISPLAY", "0").replace(":", "")
+            or "0"
+        )
+        lock = QLockFile(str(BASE / f"dashboard-{session}.lock"))
         lock.setStaleLockTime(0)
         if not lock.tryLock(100):
             print("Painel do Élie já está aberto.")
@@ -589,12 +597,14 @@ def main() -> None:
 
     def find_screen(items):
         if args.screen_name:
-            wanted = args.screen_name.lower()
+            # Aceita lista separada por vírgula: no Wayland os nomes são
+            # DP-1/DP-2; no X11 (Xorg) aparecem como DisplayPort-0/1.
+            wanted = [n.strip().lower() for n in args.screen_name.split(",") if n.strip()]
             for item in items:
-                if item.name().lower() == wanted:
+                if item.name().lower() in wanted:
                     return item
             for item in items:
-                if item.name().lower().startswith(wanted):
+                if any(item.name().lower().startswith(w) for w in wanted):
                     return item
         if args.screen and 1 <= args.screen <= len(items):
             return items[args.screen - 1]
