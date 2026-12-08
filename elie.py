@@ -975,12 +975,24 @@ async def _kglobalaccel_session(socket_path: Path) -> None:
 
 
 async def _hotkey_main(socket_path: Path) -> None:
-    desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").upper()
-    if desktop and "KDE" not in desktop:
-        # No Xfce os atalhos são registrados pelo integrador da sessão
-        # (scripts/elie-xfce-session.sh); tentar KGlobalAccel aqui só gera
-        # reconexões inúteis.
-        log.info("KGlobalAccel ignorado na sessão %s; atalhos via sistema", desktop)
+    # O serviço sobe antes da sessão gráfica e não herda XDG_CURRENT_DESKTOP.
+    # Sessão desconhecida é tratada como não-KDE: no Xfce os atalhos vêm do
+    # integrador (scripts/elie-xfce-session.sh) e tentar KGlobalAccel só
+    # gerava reconexões inúteis a cada boot.
+    desktop = " ".join(
+        filter(
+            None,
+            (
+                os.environ.get("XDG_CURRENT_DESKTOP", ""),
+                os.environ.get("XDG_SESSION_DESKTOP", ""),
+            ),
+        )
+    ).upper()
+    if "KDE" not in desktop:
+        log.info(
+            "KGlobalAccel ignorado (sessão '%s'); atalhos via sistema",
+            desktop or "desconhecida",
+        )
         return
 
     attempt = 0
