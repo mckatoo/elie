@@ -28,6 +28,18 @@ if [ -z "${DISPLAY:-}" ]; then
     exit 0
 fi
 
+# Em execuções manuais (fora do xinitrc) o XAUTHORITY pode faltar; sem ele o
+# Qt aborta com "Authorization required". Usa o xauth da sessão atual.
+if [ -z "${XAUTHORITY:-}" ]; then
+    for _x in "/run/user/$(id -u)"/xauth_* "$HOME/.Xauthority"; do
+        if [ -f "$_x" ]; then
+            XAUTHORITY="$_x"
+            export XAUTHORITY
+            break
+        fi
+    done
+fi
+
 # Uma execução por sessão.
 RUNTIME="${XDG_RUNTIME_DIR:-/tmp}"
 if [ -x /usr/bin/flock ]; then
@@ -70,6 +82,19 @@ set_key "/commands/custom/F12"      "$PY $EF/elie.py --trigger"
 set_key "/commands/custom/XF86Mail" "$PY $EF/elie.py --textbox"
 set_key "/commands/custom/F9"       "$PY $EF/elie.py --toggle-mute"
 log "atalhos: F12=ouvir  Fn+F12=caixa de pedido  F9=voz on/off"
+
+# Toque simples em Super abre o Whisker Menu, como o launcher do KDE.
+# Super+tecla continua sendo atalho normal (o xcape só age quando o
+# modificador é pressionado e solto sozinho).
+set_key "/commands/custom/<Super>space" "xfce4-popup-whiskermenu"
+if command -v xcape >/dev/null 2>&1; then
+    if pgrep -x xcape >/dev/null 2>&1; then
+        log "xcape já em execução (Super sozinho)"
+    else
+        "$SETSID" xcape -e 'Super_L=Super_L|space' -t 400 9>&- >>"$LOG" 2>&1 &
+        log "xcape iniciado (Super sozinho abre o menu)"
+    fi
+fi
 
 start_once() {
     _name="$1"
