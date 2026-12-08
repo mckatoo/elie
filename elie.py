@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import array
 import asyncio
+import fcntl
 import json
 import logging
 import math
@@ -718,6 +719,12 @@ def read_exact(stream, size: int) -> bytes:
     return bytes(data)
 
 
+def control_socket_path() -> Path:
+    """Socket de controle compartilhado entre o daemon e os atalhos."""
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp"))
+    return runtime / f"opencode-elie-{os.getuid()}.sock"
+
+
 def send_trigger(socket_path: Path) -> None:
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
@@ -753,11 +760,17 @@ def gui_env() -> dict:
     env = os.environ.copy()
     runtime = Path(f"/run/user/{os.getuid()}")
     env.setdefault("XDG_RUNTIME_DIR", str(runtime))
-    wayland = env.get("WAYLAND_DISPLAY")
-    if not wayland or not (runtime / wayland).exists():
-        sockets = [item for item in runtime.glob("wayland-*") if item.is_socket()]
-        if sockets:
-            env["WAYLAND_DISPLAY"] = sorted(sockets)[0].name
+    session_type = env.get("XDG_SESSION_TYPE", "")
+    if session_type == "wayland" or (not session_type and env.get("WAYLAND_DISPLAY")):
+        wayland = env.get("WAYLAND_DISPLAY")
+        if not wayland or not (runtime / wayland).exists():
+            sockets = [item for item in runtime.glob("wayland-*") if item.is_socket()]
+            if sockets:
+                env["WAYLAND_DISPLAY"] = sorted(sockets)[0].name
+    else:
+        # Sessão X11 (ex.: Xfce): não herdar o WAYLAND_DISPLAY de outra sessão,
+        # senão o PyQt abriria o diálogo no compositor errado.
+        env.pop("WAYLAND_DISPLAY", None)
     if not env.get("DISPLAY"):
         env["DISPLAY"] = ":0"
     xauth = env.get("XAUTHORITY")
@@ -769,9 +782,31 @@ def gui_env() -> dict:
     return env
 
 
+def acquire_text_lock() -> int | None:
+    """Trava entre processos para não abrir duas caixas de pedido."""
+    lock_path = (
+        Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp"))
+        / f"opencode-elie-textbox-{os.getuid()}.lock"
+    )
+    try:
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
 def ask_text(socket_path: Path) -> None:
     """Abre uma caixa de texto (LaunchMail / Fn+F12) e envia o pedido."""
     if not _text_lock.acquire(blocking=False):
+        return
+    lock_fd = acquire_text_lock()
+    if lock_fd is None:
+        _text_lock.release()
         return
     try:
         prompt = "Digite o pedido para o OpenCode:" + chr(10) + "(F12 = voz  ·  Fn+F12 = texto)"
@@ -856,9 +891,16 @@ def ask_text(socket_path: Path) -> None:
         log.warning("falha no diálogo de texto: %s", exc)
     finally:
         _text_lock.release()
+        os.close(lock_fd)
 
 
-async def _hotkey_main(socket_path: Path) -> None:
+async def _kglobalaccel_session(socket_path: Path) -> None:
+    """Registra os atalhos no KGlobalAccel e mantém a sessão viva.
+
+    A conexão D-Bus é sempre fechada ao sair (inclusive em erro). Sem isso,
+    cada tentativa num DE sem KGlobalAccel (Xfce) vazava um descritor e
+    acabava derrubando o broker D-Bus da sessão (EMFILE).
+    """
     from dbus_next.aio import MessageBus
 
     action = ["elie", "trigger", "Elie", "Elie - ouvir"]
@@ -867,65 +909,88 @@ async def _hotkey_main(socket_path: Path) -> None:
     f12 = 0x0100003B
     launchmail = 0x010000A0
     f9 = 0x01000038
+
+    bus = await MessageBus().connect()
+    try:
+        introspection = await bus.introspect("org.kde.kglobalaccel", "/kglobalaccel")
+        proxy = bus.get_proxy_object("org.kde.kglobalaccel", "/kglobalaccel", introspection)
+        iface = proxy.get_interface("org.kde.KGlobalAccel")
+        await iface.call_do_register(action)
+        await iface.call_set_shortcut(action, [f12], 3)
+        await iface.call_do_register(text_action)
+        await iface.call_set_shortcut(text_action, [launchmail], 3)
+        await iface.call_do_register(mute_action)
+        await iface.call_set_shortcut(mute_action, [f9], 3)
+        component_path = await iface.call_get_component("elie")
+        component_intro = await bus.introspect("org.kde.kglobalaccel", component_path)
+        component = bus.get_proxy_object("org.kde.kglobalaccel", component_path, component_intro)
+        component_iface = component.get_interface("org.kde.kglobalaccel.Component")
+
+        def pressed(component_unique, shortcut_unique, timestamp):
+            if shortcut_unique == "trigger":
+                log.info("F12 pressionado")
+                send_trigger(socket_path)
+            elif shortcut_unique == "text":
+                log.info("LaunchMail pressionado")
+                threading.Thread(
+                    target=ask_text, args=(socket_path,), daemon=True
+                ).start()
+            elif shortcut_unique == "mute":
+                state = toggle_muted()
+                log.info("F9 pressionado: voz %s", "desligada" if state else "ligada")
+                notify(
+                    {"notify": True},
+                    "Élie",
+                    "Voz desligada" if state else "Voz ligada",
+                )
+
+        component_iface.on_global_shortcut_pressed(pressed)
+        log.info("atalhos F12 (voz), LaunchMail (texto) e F9 (voz on/off) registrados")
+        while True:
+            await asyncio.sleep(3)
+            try:
+                active = await component_iface.call_is_active()
+            except Exception as exc:
+                log.warning(
+                    "KGlobalAccel indisponível (%s); re-registrando atalhos", exc
+                )
+                raise
+            if not active:
+                log.warning("atalhos ficaram inativos; re-registrando")
+                raise RuntimeError("atalhos inativos")
+    finally:
+        try:
+            bus.disconnect()
+        except Exception:
+            pass
+
+
+async def _hotkey_main(socket_path: Path) -> None:
+    desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").upper()
+    if desktop and "KDE" not in desktop:
+        # No Xfce os atalhos são registrados pelo integrador da sessão
+        # (scripts/elie-xfce-session.sh); tentar KGlobalAccel aqui só gera
+        # reconexões inúteis.
+        log.info("KGlobalAccel ignorado na sessão %s; atalhos via sistema", desktop)
+        return
+
     attempt = 0
+    delay = 3
     while True:
         try:
-            bus = await MessageBus().connect()
-            introspection = await bus.introspect("org.kde.kglobalaccel", "/kglobalaccel")
-            proxy = bus.get_proxy_object("org.kde.kglobalaccel", "/kglobalaccel", introspection)
-            iface = proxy.get_interface("org.kde.KGlobalAccel")
-            await iface.call_do_register(action)
-            await iface.call_set_shortcut(action, [f12], 3)
-            await iface.call_do_register(text_action)
-            await iface.call_set_shortcut(text_action, [launchmail], 3)
-            await iface.call_do_register(mute_action)
-            await iface.call_set_shortcut(mute_action, [f9], 3)
-            component_path = await iface.call_get_component("elie")
-            component_intro = await bus.introspect("org.kde.kglobalaccel", component_path)
-            component = bus.get_proxy_object("org.kde.kglobalaccel", component_path, component_intro)
-            component_iface = component.get_interface("org.kde.kglobalaccel.Component")
-
-            def pressed(component_unique, shortcut_unique, timestamp):
-                if shortcut_unique == "trigger":
-                    log.info("F12 pressionado")
-                    send_trigger(socket_path)
-                elif shortcut_unique == "text":
-                    log.info("LaunchMail pressionado")
-                    threading.Thread(
-                        target=ask_text, args=(socket_path,), daemon=True
-                    ).start()
-                elif shortcut_unique == "mute":
-                    state = toggle_muted()
-                    log.info("F9 pressionado: voz %s", "desligada" if state else "ligada")
-                    notify(
-                        {"notify": True},
-                        "Élie",
-                        "Voz desligada" if state else "Voz ligada",
-                    )
-
-            component_iface.on_global_shortcut_pressed(pressed)
-            log.info("atalhos F12 (voz), LaunchMail (texto) e F9 (voz on/off) registrados")
-            while True:
-                await asyncio.sleep(3)
-                try:
-                    active = await component_iface.call_is_active()
-                except Exception as exc:
-                    log.warning(
-                        "KGlobalAccel indisponível (%s); re-registrando atalhos", exc
-                    )
-                    raise
-                if not active:
-                    log.warning("atalhos ficaram inativos; re-registrando")
-                    raise RuntimeError("atalhos inativos")
+            await _kglobalaccel_session(socket_path)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             attempt += 1
             if attempt == 1 or attempt % 12 == 0:
                 log.warning(
-                    "atalho F12 indisponível (%s); nova tentativa em 3s", exc
+                    "atalho F12 indisponível (%s); nova tentativa em %ds", exc, delay
                 )
-            await asyncio.sleep(3)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 300)
+        else:
+            delay = 3
 
 
 def hotkey_worker(socket_path: Path) -> None:
@@ -1095,8 +1160,7 @@ class Assistant:
             except Exception as exc:
                 log.warning("wake por template indisponível (%s); usando Vosk", exc)
 
-        runtime = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp"))
-        socket_path = runtime / f"opencode-elie-{os.getuid()}.sock"
+        socket_path = control_socket_path()
         socket_path.unlink(missing_ok=True)
         server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         server.bind(str(socket_path))
@@ -1334,6 +1398,19 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true", help="não envia prompt")
     parser.add_argument("--wait", action="store_true", help="com --wav, espera a resposta ser falada")
     parser.add_argument("--test-tts", help="fala um texto de teste e sai")
+    parser.add_argument(
+        "--trigger", action="store_true", help="dispara a escuta (equivalente ao F12)"
+    )
+    parser.add_argument(
+        "--textbox",
+        action="store_true",
+        help="abre a caixa de pedido (equivalente ao Fn+F12)",
+    )
+    parser.add_argument(
+        "--toggle-mute",
+        action="store_true",
+        help="liga/desliga a voz (equivalente ao F9)",
+    )
     args = parser.parse_args()
 
     logging.basicConfig(
@@ -1348,6 +1425,21 @@ def main() -> None:
     cfg = load_config()
     if args.session:
         cfg["targetSession"] = args.session
+
+    # Atalhos do Xfce (e de qualquer DE) chegam por linha de comando e falam
+    # com o daemon pelo socket, sem depender do KGlobalAccel do KDE.
+    socket_path = control_socket_path()
+    if args.trigger:
+        send_trigger(socket_path)
+        return
+    if args.textbox:
+        ask_text(socket_path)
+        return
+    if args.toggle_mute:
+        state = toggle_muted()
+        notify(cfg, "Élie", "Voz desligada" if state else "Voz ligada")
+        return
+
     assistant = Assistant(cfg)
 
     if args.test_tts:

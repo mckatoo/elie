@@ -137,42 +137,72 @@ class Tray(ServiceInterface):
         log.info("voz %s pelo ícone", "desligada" if self._muted else "ligada")
 
 
+async def _tray_once() -> None:
+    """Publica o ícone na bandeja e mantém o estado atualizado.
+
+    A conexão D-Bus é fechada ao sair (inclusive em erro) para não vazar
+    descritores quando a bandeja ainda não está disponível.
+    """
+    bus = await MessageBus().connect()
+    try:
+        await bus.request_name(SERVICE_NAME)
+        tray = Tray()
+        bus.export(OBJECT_PATH, tray)
+
+        introspection = await bus.introspect(
+            "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher"
+        )
+        proxy = bus.get_proxy_object(
+            "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher", introspection
+        )
+        watcher = proxy.get_interface("org.kde.StatusNotifierWatcher")
+        await watcher.call_register_status_notifier_item(SERVICE_NAME)
+        log.info("indicador registrado na bandeja")
+
+        while True:
+            await asyncio.sleep(0.5)
+            tray.set_state(is_muted())
+    finally:
+        try:
+            bus.disconnect()
+        except Exception:
+            pass
+
+
+class _DropNoMenuNoise(logging.Filter):
+    """O painel do Xfce consulta /NO_DBUSMENU; o dbus-next loga isso como erro."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return "NO_DBUSMENU" not in record.getMessage()
+
+
 async def main() -> None:
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s",
         stream=sys.stderr,
     )
+    # O dbus-next registra o /NO_DBUSMENU no logger raiz via logging.error().
+    noise = _DropNoMenuNoise()
+    logging.getLogger().addFilter(noise)
+    logging.getLogger("dbus_next.message_bus").addFilter(noise)
     attempt = 0
+    delay = 3
     while True:
         try:
-            bus = await MessageBus().connect()
-            await bus.request_name(SERVICE_NAME)
-            tray = Tray()
-            bus.export(OBJECT_PATH, tray)
-
-            introspection = await bus.introspect(
-                "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher"
-            )
-            proxy = bus.get_proxy_object(
-                "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher", introspection
-            )
-            watcher = proxy.get_interface("org.kde.StatusNotifierWatcher")
-            await watcher.call_register_status_notifier_item(SERVICE_NAME)
-            log.info("indicador registrado na bandeja do KDE")
-
-            while True:
-                await asyncio.sleep(0.5)
-                tray.set_state(is_muted())
+            await _tray_once()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             attempt += 1
             if attempt == 1 or attempt % 12 == 0:
                 log.warning(
-                    "bandeja indisponível (%s); nova tentativa em 3s", exc
+                    "bandeja indisponível (%s); nova tentativa em %ds", exc, delay
                 )
-            await asyncio.sleep(3)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 300)
+        else:
+            delay = 3
 
 
 if __name__ == "__main__":
