@@ -23,19 +23,36 @@ log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$LOG" 2>/dev/null; }
 # Chamado apenas pelo ~/.config/xfce4/xinitrc; exige um servidor X ativo.
 # Não checar XDG_CURRENT_DESKTOP aqui: no xinitrc ele ainda pode conter o
 # valor da sessão anterior (ex.: KDE).
-[ -n "${DISPLAY:-}" ] || exit 0
+if [ -z "${DISPLAY:-}" ]; then
+    log "DISPLAY vazio; integrador abortado"
+    exit 0
+fi
 
 # Uma execução por sessão.
 RUNTIME="${XDG_RUNTIME_DIR:-/tmp}"
 if [ -x /usr/bin/flock ]; then
     exec 9>"$RUNTIME/elie-xfce-session.lock"
-    /usr/bin/flock -n 9 || exit 0
+    if ! /usr/bin/flock -n 9; then
+        log "outra instância segura o lock; abortado"
+        exit 0
+    fi
 fi
 
-log "==== inicio ===="
+log "==== inicio (DISPLAY=$DISPLAY) ===="
 
-# Dá tempo ao xfconfd/xfsettingsd.
-sleep 2
+# Espera o xfconfd responder (até 15 s): no início da sessão ele pode
+# demorar, e qualquer set_key antes disso falharia em silêncio.
+_i=0
+while [ "$_i" -lt 30 ]; do
+    if "$XFCONF" -c xfce4-keyboard-shortcuts -p /commands/custom/override >/dev/null 2>&1; then
+        break
+    fi
+    sleep 0.5
+    _i=$((_i + 1))
+done
+if [ "$_i" -ge 30 ]; then
+    log "xfconfd não respondeu em 15s; seguindo mesmo assim"
+fi
 
 set_key() {
     _path="$1"
