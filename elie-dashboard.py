@@ -218,6 +218,7 @@ class Dashboard(QWidget):
         self._last_status_update = 0.0
         self._last_stats = 0.0
         self._reply_text = ""
+        self._working_since = None
         QApplication.instance().installEventFilter(self)
 
         root = QVBoxLayout(self)
@@ -515,6 +516,14 @@ class Dashboard(QWidget):
 
         state = status.get("state", "idle")
         label, color = STATES.get(state, (state or "Ocioso", "#8b949e"))
+        if state == "working":
+            if self._working_since is None:
+                self._working_since = time.monotonic()
+            minutes = int((time.monotonic() - self._working_since) // 60)
+            if minutes >= 1:
+                label = f"{label} · {minutes} min"
+        else:
+            self._working_since = None
         if muted and state not in {"error"}:
             label = f"{label} · mudo"
         self.state_label.setText(label)

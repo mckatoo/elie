@@ -489,7 +489,7 @@ class Api:
             return True
 
     def _watch_reply(self, session_id: str, generation: int, after_ms: float) -> None:
-        deadline = time.time() + 600
+        deadline = time.time() + 3600
         while time.time() < deadline:
             time.sleep(1)
             if generation != self.generation:
@@ -514,6 +514,15 @@ class Api:
             except Exception as exc:
                 log.warning("erro aguardando resposta: %s", exc)
                 return
+        # Se a sessão do OpenCode morreu no meio do pedido, o painel ficaria
+        # em "Trabalhando" para sempre. Só marca erro se ainda for o pedido
+        # atual; um turno longo continua válido até este limite.
+        if generation == self.generation:
+            log.warning("sem resposta do OpenCode em 1h; marcando erro")
+            write_status(
+                state="error",
+                error="sem resposta do OpenCode em 1 hora",
+            )
 
     def global_monitor(self) -> None:
         """Fala toda resposta nova da sessão ativa, mesmo as digitadas."""
