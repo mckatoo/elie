@@ -167,7 +167,9 @@ class TextBox(QDialog):
         self.setWindowTitle("Élie — pedido")
         self.resize(820, 380)
         self.setStyleSheet(STYLE)
-        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+        # Sem WindowStaysOnTopHint: a janela em foco fica na frente. A caixa
+        # ainda abre em primeiro plano por ser nova; ao focar o painel, ele
+        # sobe e a caixa vai para trás.
 
         self.text = ""
         self.images: list[Path] = []
