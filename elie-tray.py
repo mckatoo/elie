@@ -36,9 +36,18 @@ def pixmaps(muted: bool) -> list[tuple[int, int, bytes]]:
     center = (size - 1) / 2
     radius = size * 0.42
     mask = ((xx - center) ** 2 + (yy - center) ** 2) <= radius**2
+    # ARGB32: cada pixel são 4 bytes na ordem A, R, G, B.
+    # Verde quando a voz está ligada, amarelo quando está mudo.
+    r, g, b = (46, 204, 113) if not muted else (231, 76, 60)
     image = np.zeros((size, size, 4), dtype=np.uint8)
-    # ARGB32, network byte order: A, R, G, B
-    image[mask] = (255, 231, 76, 60) if muted else (255, 46, 204, 113)
+    image[..., 0] = 255  # Alpha
+    image[..., 1] = r  # Red
+    image[..., 2] = g  # Green
+    image[..., 3] = b  # Blue
+    image[mask, 0] = 255  # Alpha do círculo
+    image[mask, 1] = r
+    image[mask, 2] = g
+    image[mask, 3] = b
     return [[size, size, image.tobytes()]]
 
 
