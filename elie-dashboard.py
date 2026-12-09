@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import socket
 import sys
@@ -37,6 +38,13 @@ STATUS_FILE = BASE / "status.json"
 MUTED_FILE = BASE / "muted"
 ZOOM_FILE = BASE / "dashboard-zoom"
 GEO_FILE = BASE / "dashboard.ini"
+
+log = logging.getLogger("elie-dashboard")
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(message)s",
+    stream=sys.stderr,
+)
 
 STATES = {
     "idle": ("Ocioso", "#8b949e"),
