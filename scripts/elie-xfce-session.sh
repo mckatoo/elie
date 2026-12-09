@@ -80,8 +80,9 @@ set_key() {
 
 set_key "/commands/custom/F12"      "$PY $EF/elie.py --trigger"
 set_key "/commands/custom/XF86Mail" "$PY $EF/elie.py --textbox"
+set_key "/commands/custom/<Ctrl>XF86Mail" "$PY $EF/elie.py --stop-tts"
 set_key "/commands/custom/F9"       "$PY $EF/elie.py --toggle-mute"
-log "atalhos: F12=ouvir  Fn+F12=caixa de pedido  F9=voz on/off"
+log "atalhos: F12=ouvir  Fn+F12=caixa de pedido  Ctrl+Fn+F12=cancelar leitura  F9=voz on/off"
 
 # Toque simples em Super abre o Whisker Menu, como o launcher do KDE.
 # Super+tecla continua sendo atalho normal (o xcape só age quando o
