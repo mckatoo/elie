@@ -78,6 +78,28 @@ A voz padrão é `pt-BR-FranciscaNeural`. Como ela é pt-BR, usamos o mapa
 }
 ```
 
+Além do mapa manual, o Élie carrega `pronunciations-auto.json.gz` (gerado a
+partir do CMUdict): são cerca de 110 mil palavras inglesas já convertidas para
+uma grafia pt-BR, incluindo compostos (`watchdog` → `uátch dóg`). Palavras que
+também existem em português (validado com o hunspell) ficam de fora.
+
+Prioridade: **automático < manual** — o que estiver em `pronunciations`
+sempre vence. Para ver o que seria aplicado a um texto:
+
+```bash
+elie.py --suggest-pronunciations "o watchdog do firewall"
+elie.py --suggest-pronunciations < resposta.txt
+```
+
+Para regerar o dicionário automático (precisa de internet e do `hunspell`):
+
+```bash
+python3 tools/build_pronunciations.py
+```
+
+Para desligar o modo automático, use `"autoPronunciations": false` no
+`config.json`.
+
 Emojis (👍, ✅, ❌ etc.) são removidos apenas da fala; no texto continuam.
 
 Para adicionar um termo, edite `pronunciations` no `config.json` (só o termo

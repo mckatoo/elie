@@ -10,6 +10,10 @@ model/
 templates/
 cue.wav
 
+# Pronúncia automática (gerado por tools/build_pronunciations.py)
+data/
+pronunciations-auto.json.gz
+
 # Estado em tempo de execução
 status.json
 muted

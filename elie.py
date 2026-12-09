@@ -12,6 +12,7 @@ import argparse
 import array
 import asyncio
 import fcntl
+import gzip
 import json
 import logging
 import math
@@ -58,6 +59,8 @@ DEFAULTS = {
     "ttsVoice": "pt-BR-FranciscaNeural",
     "ttsRate": "+0%",
     "ttsMaxChars": 900,
+    "autoPronunciations": True,
+    "autoPronunciationsFile": str(BASE / "pronunciations-auto.json.gz"),
     "pronunciations": {
         "gitignore": "guit ignore",
         "github": "guit hub",
@@ -97,6 +100,7 @@ PATH_KEYS = (
     "voskModel",
     "templateDir",
     "backupPath",
+    "autoPronunciationsFile",
 )
 
 
@@ -217,6 +221,7 @@ class Speaker:
 
     def __init__(self, cfg: dict):
         self.cfg = cfg
+        self.pronunciations = build_pronunciations(cfg)
         self.busy = threading.Event()
         self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
@@ -262,7 +267,7 @@ class Speaker:
             log.info("voz silenciada; resposta não falada")
             return
         text = clean_for_speech(text)
-        text = apply_pronunciations(text, self.cfg.get("pronunciations", {}))
+        text = apply_pronunciations(text, self.pronunciations)
         chunks = split_for_speech(text, int(self.cfg.get("ttsMaxChars", 600)))
         if not chunks:
             return
@@ -581,17 +586,54 @@ def notify(cfg: dict, title: str, body: str) -> None:
         pass
 
 
+def load_auto_pronunciations(path: Path) -> dict[str, str]:
+    """Carrega o dicionário gerado por tools/build_pronunciations.py."""
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        return {}
+    except Exception as exc:
+        log.warning("pronúncias automáticas indisponíveis em %s: %s", path, exc)
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {
+        str(term).lower(): str(spoken)
+        for term, spoken in data.items()
+        if isinstance(term, str) and isinstance(spoken, str) and spoken
+    }
+
+
+def build_pronunciations(cfg: dict) -> dict[str, str]:
+    """Mescla automático < manual (o manual sempre vence)."""
+    mapping: dict[str, str] = {}
+    if cfg.get("autoPronunciations", True):
+        path = Path(
+            cfg.get("autoPronunciationsFile") or BASE / "pronunciations-auto.json.gz"
+        )
+        mapping.update(load_auto_pronunciations(path))
+        if mapping:
+            log.info("pronúncias automáticas: %d termos", len(mapping))
+    for term, spoken in (cfg.get("pronunciations") or {}).items():
+        if spoken:
+            mapping[str(term).lower()] = str(spoken)
+    return mapping
+
+
+SPOKEN_WORD_RE = re.compile(r"[A-Za-z][A-Za-z'’-]*")
+
+
 def apply_pronunciations(text: str, mapping: dict) -> str:
     if not mapping:
         return text
-    for term in sorted(mapping, key=len, reverse=True):
-        spoken = mapping.get(term)
-        if not spoken:
-            continue
-        text = re.sub(
-            rf"\b{re.escape(term)}\b", str(spoken), text, flags=re.IGNORECASE
-        )
-    return text
+
+    def replace(match: re.Match) -> str:
+        word = match.group(0)
+        spoken = mapping.get(word.lower())
+        return str(spoken) if spoken else word
+
+    return SPOKEN_WORD_RE.sub(replace, text)
 
 
 def confirm_send(cfg: dict, text: str) -> bool:
@@ -1420,6 +1462,13 @@ def main() -> None:
     parser.add_argument("--wait", action="store_true", help="com --wav, espera a resposta ser falada")
     parser.add_argument("--test-tts", help="fala um texto de teste e sai")
     parser.add_argument(
+        "--suggest-pronunciations",
+        nargs="?",
+        const="-",
+        metavar="TEXTO",
+        help="lista as pronúncias automáticas de um texto (padrão: stdin) e sai",
+    )
+    parser.add_argument(
         "--trigger", action="store_true", help="dispara a escuta (equivalente ao F12)"
     )
     parser.add_argument(
@@ -1446,6 +1495,31 @@ def main() -> None:
     cfg = load_config()
     if args.session:
         cfg["targetSession"] = args.session
+
+    if args.suggest_pronunciations is not None:
+        text = (
+            sys.stdin.read()
+            if args.suggest_pronunciations == "-"
+            else args.suggest_pronunciations
+        )
+        auto_path = Path(
+            cfg.get("autoPronunciationsFile") or BASE / "pronunciations-auto.json.gz"
+        )
+        auto = load_auto_pronunciations(auto_path)
+        manual = {
+            str(term).lower(): str(spoken)
+            for term, spoken in (cfg.get("pronunciations") or {}).items()
+            if spoken
+        }
+        seen = sorted(
+            {word.lower() for word in SPOKEN_WORD_RE.findall(text) if len(word) >= 3}
+        )
+        for word in seen:
+            if word in manual:
+                print(f"{word} -> {manual[word]} (manual)")
+            elif word in auto:
+                print(f"{word} -> {auto[word]} (auto)")
+        return
 
     # Atalhos do Xfce (e de qualquer DE) chegam por linha de comando e falam
     # com o daemon pelo socket, sem depender do KGlobalAccel do KDE.
