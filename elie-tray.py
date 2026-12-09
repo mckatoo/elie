@@ -38,16 +38,10 @@ def is_muted() -> bool:
 
 
 def make_image(muted: bool) -> Image.Image:
-    """Desenha um círculo verde (voz ligada) ou vermelho (voz desligada).
-
-    O fundo usa a cor do tema do painel XFCE (cinza escuro) em vez de
-    transparência pura, pois o pystray/X11 nem sempre preserva o canal
-    alpha corretamente, resultando em fundo preto.
-    """
+    """Desenha um círculo verde (voz ligada) ou vermelho (voz desligada)."""
     size = 64
-    # Cinza escuro do tema Breeze Dark / painel XFCE padrão
-    bg = (54, 57, 63, 255)
-    image = Image.new("RGBA", (size, size), bg)
+    # Fundo transparente: o pystray/X11 renderiza conforme o tema do painel.
+    image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
     center = size // 2
     radius = int(size * 0.42)
