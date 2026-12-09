@@ -31,7 +31,7 @@ def is_muted() -> bool:
 
 
 def pixmaps(muted: bool) -> list[tuple[int, int, bytes]]:
-    size = 64
+    size = 24
     yy, xx = np.mgrid[0:size, 0:size]
     center = (size - 1) / 2
     radius = size * 0.42
@@ -66,7 +66,7 @@ class Tray(ServiceInterface):
 
     @dbus_property(access=PropertyAccess.READ)
     def IconName(self) -> "s":
-        return ""
+        return "audio-volume-high"
 
     @dbus_property(access=PropertyAccess.READ)
     def IconPixmap(self) -> "a(iiay)":
@@ -145,19 +145,37 @@ async def _tray_once() -> None:
     """
     bus = await MessageBus().connect()
     try:
-        await bus.request_name(SERVICE_NAME)
+        reply = await bus.request_name(SERVICE_NAME)
+        # 1 = primary owner (sucesso); qualquer outro código significa que
+        # outro dono já tem o nome ou a solicitação falhou.
+        if reply.value != 1:
+            raise RuntimeError(
+                f"não foi possível adquirir o nome D-Bus {SERVICE_NAME}: {reply}"
+            )
+        log.info("nome D-Bus adquirido: %s", SERVICE_NAME)
+
         tray = Tray()
         bus.export(OBJECT_PATH, tray)
+        log.info("objeto exportado em %s", OBJECT_PATH)
 
-        introspection = await bus.introspect(
-            "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher"
-        )
-        proxy = bus.get_proxy_object(
-            "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher", introspection
-        )
-        watcher = proxy.get_interface("org.kde.StatusNotifierWatcher")
-        await watcher.call_register_status_notifier_item(SERVICE_NAME)
-        log.info("indicador registrado na bandeja")
+        # Tenta localizar o StatusNotifierWatcher (painel KDE/Xfce systray).
+        watcher_available = False
+        try:
+            introspection = await bus.introspect(
+                "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher"
+            )
+            proxy = bus.get_proxy_object(
+                "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher", introspection
+            )
+            watcher = proxy.get_interface("org.kde.StatusNotifierWatcher")
+            await watcher.call_register_status_notifier_item(SERVICE_NAME)
+            watcher_available = True
+            log.info("indicador registrado no StatusNotifierWatcher")
+        except Exception as exc:
+            log.warning(
+                "StatusNotifierWatcher indisponível (%s); o ícone pode não "
+                "aparecer na bandeja do XFCE sem um watcher compatível", exc
+            )
 
         while True:
             await asyncio.sleep(0.5)
