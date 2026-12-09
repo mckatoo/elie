@@ -225,18 +225,29 @@ class Speaker:
         self.busy = threading.Event()
         self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
-        self._stop = threading.Event()
+        # Um evento de parada por chamada de speak(): uma chamada nova ou um
+        # stop() interrompe só a reprodução em curso, sem afetar a seguinte.
+        self._stop_evt: threading.Event | None = None
+        # Serializa a reprodução: no máximo um ffplay por vez.
+        self._speak_lock = threading.Lock()
+
+    @staticmethod
+    def _terminate(proc: subprocess.Popen | None) -> None:
+        if proc is None or proc.poll() is not None:
+            return
+        proc.terminate()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
 
     def stop(self) -> None:
-        self._stop.set()
         with self._lock:
+            evt, self._stop_evt = self._stop_evt, None
             proc = self._proc
-        if proc and proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+        if evt is not None:
+            evt.set()
+        self._terminate(proc)
 
     async def _synth(self, text: str, path: Path) -> None:
         import edge_tts
@@ -244,7 +255,9 @@ class Speaker:
         communicate = edge_tts.Communicate(text, self.cfg["ttsVoice"], rate=self.cfg["ttsRate"])
         await communicate.save(str(path))
 
-    def _spawn_synth(self, text: str, path: Path) -> tuple[threading.Event, list[Exception]]:
+    def _spawn_synth(
+        self, text: str, path: Path, stop_evt: threading.Event
+    ) -> tuple[threading.Event, list[Exception]]:
         """Sintetiza em segundo plano para a próxima parte já estar pronta."""
         done = threading.Event()
         errors: list[Exception] = []
@@ -255,7 +268,7 @@ class Speaker:
             except Exception as exc:
                 errors.append(exc)
             finally:
-                if self._stop.is_set():
+                if stop_evt.is_set():
                     path.unlink(missing_ok=True)
                 done.set()
 
@@ -271,59 +284,84 @@ class Speaker:
         chunks = split_for_speech(text, int(self.cfg.get("ttsMaxChars", 600)))
         if not chunks:
             return
-        self._stop.clear()
+
+        # Interrompe qualquer reprodução em curso: a chamada nova assume a
+        # voz assim que a anterior desembaraçar (sem sobrepor áudios).
+        with self._lock:
+            stop_evt = threading.Event()
+            old_evt, self._stop_evt = self._stop_evt, stop_evt
+            old_proc = self._proc
+        if old_evt is not None:
+            old_evt.set()
+        self._terminate(old_proc)
+
         self.busy.set()
-        current_path: Path | None = None
-        next_path: Path | None = None
-        try:
-            current_path = Path(tempfile.mkstemp(prefix="elie-", suffix=".mp3", dir="/tmp")[1])
-            done, errors = self._spawn_synth(chunks[0], current_path)
-            for index in range(len(chunks)):
-                # A primeira parte é aguardada; as seguintes já vêm sendo
-                # sintetizadas enquanto a anterior é reproduzida.
-                done.wait()
-                if errors:
-                    raise errors[0]
-                if self._stop.is_set():
-                    break
+        with self._speak_lock:
+            current_path: Path | None = None
+            next_path: Path | None = None
+            try:
+                current_path = Path(tempfile.mkstemp(prefix="elie-", suffix=".mp3", dir="/tmp")[1])
+                done, errors = self._spawn_synth(chunks[0], current_path, stop_evt)
+                for index in range(len(chunks)):
+                    # A primeira parte é aguardada; as seguintes já vêm sendo
+                    # sintetizadas enquanto a anterior é reproduzida.
+                    while not done.wait(0.2):
+                        if stop_evt.is_set():
+                            break
+                    if stop_evt.is_set():
+                        break
+                    if errors:
+                        raise errors[0]
 
-                next_path = None
-                next_done: threading.Event | None = None
-                next_errors: list[Exception] = []
-                if index + 1 < len(chunks):
-                    next_path = Path(
-                        tempfile.mkstemp(prefix="elie-", suffix=".mp3", dir="/tmp")[1]
-                    )
-                    next_done, next_errors = self._spawn_synth(chunks[index + 1], next_path)
-
-                with self._lock:
-                    self._proc = subprocess.Popen(
-                        ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", str(current_path)],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    )
-                    proc = self._proc
-                proc.wait()
-                with self._lock:
-                    self._proc = None
-                current_path.unlink(missing_ok=True)
-
-                if self._stop.is_set():
-                    break
-                if next_path is not None and next_done is not None:
-                    current_path = next_path
-                    done = next_done
-                    errors = next_errors
                     next_path = None
-        except Exception as exc:
-            log.warning("falha ao falar resposta: %s", exc)
-        finally:
-            with self._lock:
-                self._proc = None
-            for path in (current_path, next_path):
-                if path is not None:
-                    path.unlink(missing_ok=True)
-            self.busy.clear()
+                    next_done: threading.Event | None = None
+                    next_errors: list[Exception] = []
+                    if index + 1 < len(chunks):
+                        next_path = Path(
+                            tempfile.mkstemp(prefix="elie-", suffix=".mp3", dir="/tmp")[1]
+                        )
+                        next_done, next_errors = self._spawn_synth(
+                            chunks[index + 1], next_path, stop_evt
+                        )
+
+                    with self._lock:
+                        if self._stop_evt is stop_evt:
+                            self._proc = subprocess.Popen(
+                                ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", str(current_path)],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                            )
+                            proc = self._proc
+                        else:
+                            proc = None
+                    if proc is None:
+                        break
+                    proc.wait()
+                    with self._lock:
+                        if self._stop_evt is stop_evt:
+                            self._proc = None
+                    current_path.unlink(missing_ok=True)
+
+                    if stop_evt.is_set():
+                        break
+                    if next_path is not None and next_done is not None:
+                        current_path = next_path
+                        done = next_done
+                        errors = next_errors
+                        next_path = None
+            except Exception as exc:
+                log.warning("falha ao falar resposta: %s", exc)
+            finally:
+                with self._lock:
+                    # Só limpa o estado se ninguém mais novo assumiu a voz;
+                    # parar via stop() (evento atual = None) também limpa.
+                    if self._stop_evt is stop_evt or self._stop_evt is None:
+                        self._stop_evt = None
+                        self._proc = None
+                        self.busy.clear()
+                for path in (current_path, next_path):
+                    if path is not None:
+                        path.unlink(missing_ok=True)
 
 
 EMOJI_PATTERN = re.compile(
@@ -450,6 +488,8 @@ class Api:
         session_id = self.resolve_session()
         self.generation += 1
         generation = self.generation
+        # Pedido novo aposenta a leitura anterior, ainda que esteja em curso.
+        self.speaker.stop()
         prompt_text = text or ("Analise a imagem." if images else "")
         self.send(session_id, prompt_text, images=images)
         shown = text or ("[imagem]" if images else "")
