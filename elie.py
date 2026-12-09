@@ -246,6 +246,7 @@ class Speaker:
             evt, self._stop_evt = self._stop_evt, None
             proc = self._proc
         if evt is not None:
+            log.info("speaker.stop(): interrompendo leitura em curso")
             evt.set()
         self._terminate(proc)
 
@@ -840,6 +841,18 @@ def send_text(socket_path: Path, text: str, images: list[str] | None = None) -> 
         pass
 
 
+def send_stop_tts(socket_path: Path) -> None:
+    """Pede ao daemon para interromper a leitura de voz em curso."""
+    payload = json.dumps({"action": "stop-tts"}, ensure_ascii=False).encode("utf-8")
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(1)
+            client.connect(str(socket_path))
+            client.sendall(payload)
+    except Exception:
+        pass
+
+
 _text_lock = threading.Lock()
 
 
@@ -1349,6 +1362,13 @@ class Assistant:
                             notify(self.cfg, "Elie", "Não ouvi nenhum comando.")
                         continue
 
+                    if action == "stop-tts":
+                        log.info("cancelar leitura por atalho/botão")
+                        self.speaker.stop()
+                        write_status(state="idle")
+                        notify(self.cfg, "Elie", "Leitura cancelada.")
+                        continue
+
                 if pipe.stdout not in ready:
                     continue
 
@@ -1521,6 +1541,11 @@ def main() -> None:
         action="store_true",
         help="liga/desliga a voz (equivalente ao F9)",
     )
+    parser.add_argument(
+        "--stop-tts",
+        action="store_true",
+        help="interrompe a leitura de voz atual (equivalente ao Ctrl+Fn+F12)",
+    )
     args = parser.parse_args()
 
     logging.basicConfig(
@@ -1573,6 +1598,11 @@ def main() -> None:
     if args.toggle_mute:
         state = toggle_muted()
         notify(cfg, "Élie", "Voz desligada" if state else "Voz ligada")
+        return
+
+    if args.stop_tts:
+        socket_path = control_socket_path()
+        send_stop_tts(socket_path)
         return
 
     assistant = Assistant(cfg)
