@@ -225,9 +225,10 @@ class Speaker:
         self.busy = threading.Event()
         self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
-        # Um evento de parada por chamada de speak(): uma chamada nova ou um
-        # stop() interrompe só a reprodução em curso, sem afetar a seguinte.
-        self._stop_evt: threading.Event | None = None
+        # Uma geração por chamada de speak(): parar uma geração antiga nunca
+        # afeta a mais recente. stop() incrementa a geração de parada.
+        self._speak_gen = 0
+        self._stop_gen = 0
         # Serializa a reprodução: no máximo um ffplay por vez.
         self._speak_lock = threading.Lock()
 
@@ -243,11 +244,9 @@ class Speaker:
 
     def stop(self) -> None:
         with self._lock:
-            evt, self._stop_evt = self._stop_evt, None
+            self._stop_gen += 1
             proc = self._proc
-        if evt is not None:
-            log.info("speaker.stop(): interrompendo leitura em curso")
-            evt.set()
+        log.info("speaker.stop(): interrompendo leitura em curso")
         self._terminate(proc)
 
     async def _synth(self, text: str, path: Path) -> None:
@@ -257,7 +256,7 @@ class Speaker:
         await communicate.save(str(path))
 
     def _spawn_synth(
-        self, text: str, path: Path, stop_evt: threading.Event
+        self, text: str, path: Path, speak_gen: int
     ) -> tuple[threading.Event, list[Exception]]:
         """Sintetiza em segundo plano para a próxima parte já estar pronta."""
         done = threading.Event()
@@ -269,8 +268,6 @@ class Speaker:
             except Exception as exc:
                 errors.append(exc)
             finally:
-                if stop_evt.is_set():
-                    path.unlink(missing_ok=True)
                 done.set()
 
         threading.Thread(target=run, daemon=True).start()
@@ -286,14 +283,13 @@ class Speaker:
         if not chunks:
             return
 
-        # Interrompe qualquer reprodução em curso: a chamada nova assume a
-        # voz assim que a anterior desembaraçar (sem sobrepor áudios).
+        # Nova geração: qualquer chamada anterior (ou stop()) fica desatualizada.
+        # Um stop() anterior é desarmado: esta nova fala assume o controle.
         with self._lock:
-            stop_evt = threading.Event()
-            old_evt, self._stop_evt = self._stop_evt, stop_evt
+            self._stop_gen = 0
+            self._speak_gen += 1
+            speak_gen = self._speak_gen
             old_proc = self._proc
-        if old_evt is not None:
-            old_evt.set()
         self._terminate(old_proc)
 
         self.busy.set()
@@ -302,14 +298,17 @@ class Speaker:
             next_path: Path | None = None
             try:
                 current_path = Path(tempfile.mkstemp(prefix="elie-", suffix=".mp3", dir="/tmp")[1])
-                done, errors = self._spawn_synth(chunks[0], current_path, stop_evt)
+                done, errors = self._spawn_synth(chunks[0], current_path, speak_gen)
                 for index in range(len(chunks)):
+                    # Se outra fala assumiu ou o usuário pediu para parar, aborta.
+                    if self._is_stopped(speak_gen):
+                        break
                     # A primeira parte é aguardada; as seguintes já vêm sendo
                     # sintetizadas enquanto a anterior é reproduzida.
                     while not done.wait(0.2):
-                        if stop_evt.is_set():
+                        if self._is_stopped(speak_gen):
                             break
-                    if stop_evt.is_set():
+                    if self._is_stopped(speak_gen):
                         break
                     if errors:
                         raise errors[0]
@@ -322,11 +321,11 @@ class Speaker:
                             tempfile.mkstemp(prefix="elie-", suffix=".mp3", dir="/tmp")[1]
                         )
                         next_done, next_errors = self._spawn_synth(
-                            chunks[index + 1], next_path, stop_evt
+                            chunks[index + 1], next_path, speak_gen
                         )
 
                     with self._lock:
-                        if self._stop_evt is stop_evt:
+                        if self._speak_gen == speak_gen:
                             self._proc = subprocess.Popen(
                                 ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", str(current_path)],
                                 stdout=subprocess.DEVNULL,
@@ -339,11 +338,11 @@ class Speaker:
                         break
                     proc.wait()
                     with self._lock:
-                        if self._stop_evt is stop_evt:
+                        if self._speak_gen == speak_gen:
                             self._proc = None
                     current_path.unlink(missing_ok=True)
 
-                    if stop_evt.is_set():
+                    if self._is_stopped(speak_gen):
                         break
                     if next_path is not None and next_done is not None:
                         current_path = next_path
@@ -354,15 +353,17 @@ class Speaker:
                 log.warning("falha ao falar resposta: %s", exc)
             finally:
                 with self._lock:
-                    # Só limpa o estado se ninguém mais novo assumiu a voz;
-                    # parar via stop() (evento atual = None) também limpa.
-                    if self._stop_evt is stop_evt or self._stop_evt is None:
-                        self._stop_evt = None
+                    # Só libera o estado se ninguém mais novo assumiu a voz.
+                    if self._speak_gen == speak_gen:
                         self._proc = None
                         self.busy.clear()
                 for path in (current_path, next_path):
                     if path is not None:
                         path.unlink(missing_ok=True)
+
+    def _is_stopped(self, speak_gen: int) -> bool:
+        with self._lock:
+            return self._speak_gen != speak_gen or self._stop_gen > 0
 
 
 EMOJI_PATTERN = re.compile(
