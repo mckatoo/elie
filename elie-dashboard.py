@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import socket
 import sys
 import time
 from pathlib import Path
@@ -46,6 +47,32 @@ STATES = {
     "done": ("Concluído", "#2ecc71"),
     "error": ("Erro", "#e74c3c"),
 }
+
+
+def control_socket_path() -> Path:
+    """Socket de controle compartilhado entre o daemon e os atalhos."""
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp"))
+    return runtime / f"opencode-elie-{os.getuid()}.sock"
+
+
+def send_stop_tts() -> None:
+    """Pede ao daemon para interromper a leitura de voz em curso.
+
+    Tenta até 3 vezes: o socket pode não estar pronto logo após o boot.
+    """
+    payload = json.dumps({"action": "stop-tts"}, ensure_ascii=False).encode("utf-8")
+    for attempt in range(3):
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.settimeout(1)
+                client.connect(str(control_socket_path()))
+                client.sendall(payload)
+            log.info("stop-tts enviado ao daemon (tentativa %d)", attempt + 1)
+            return
+        except Exception as exc:
+            log.debug("stop-tts tentativa %d falhou: %s", attempt + 1, exc)
+            time.sleep(0.2)
+    log.warning("stop-tts nao conseguiu entregar ao daemon apos 3 tentativas")
 
 STYLE_TEMPLATE = """
 QWidget {
@@ -247,6 +274,10 @@ class Dashboard(QWidget):
         self.voice_button = QPushButton("Silenciar voz")
         self.voice_button.clicked.connect(self.toggle_voice)
         voice_row.addWidget(self.voice_button)
+        self.stop_tts_button = QPushButton("⏹ Cancelar leitura")
+        self.stop_tts_button.setToolTip("Interrompe a leitura de voz atual (Ctrl+Fn+F12)")
+        self.stop_tts_button.clicked.connect(self.stop_tts)
+        voice_row.addWidget(self.stop_tts_button)
         root.addLayout(voice_row)
 
         self.session_label = QLabel("Sessão: —")
@@ -510,6 +541,10 @@ class Dashboard(QWidget):
             MUTED_FILE.touch()
         self.refresh()
 
+    def stop_tts(self) -> None:
+        """Interrompe a leitura de voz em curso."""
+        send_stop_tts()
+
     def refresh(self) -> None:
         status = self.read_status()
         muted = MUTED_FILE.exists()
@@ -588,7 +623,10 @@ def main() -> None:
             or "0"
         )
         lock = QLockFile(str(BASE / f"dashboard-{session}.lock"))
-        lock.setStaleLockTime(0)
+        # Permite que uma instância travada (processo morto sem liberar o lock)
+        # seja substituída apos 5 segundos, evitando que o painel fique
+        # impossibilitado de abrir apos um encerramento abrupto.
+        lock.setStaleLockTime(5000)
         if not lock.tryLock(100):
             print("Painel do Élie já está aberto.")
             return
