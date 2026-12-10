@@ -628,6 +628,46 @@ def notify(cfg: dict, title: str, body: str) -> None:
         pass
 
 
+def upload_image_to_issue(image_path: str, issue_number: int) -> bool:
+    """Upload an image to a GitHub issue attachment.
+
+    The image is added as a private attachment to the specified issue in the
+    mckatoo/elie repository. Since the issue belongs to a private repository,
+    the uploaded image is also private and only visible to users with repo
+    access.
+
+    Args:
+        image_path: Path to the image file to upload.
+        issue_number: GitHub issue number to attach the image to.
+
+    Returns:
+        True if the upload succeeded, False otherwise.
+    """
+    try:
+        from pathlib import Path as _Path
+
+        img_path = _Path(image_path).expanduser().resolve()
+        if not img_path.exists():
+            log.error("Arquivo de imagem não encontrado: %s", img_path)
+            return False
+
+        result = subprocess.run(
+            ["gh", "issue", "edit", str(issue_number), "--attach", str(img_path)],
+            capture_output=True,
+            text=True,
+        )
+
+        if result.returncode == 0 and result.stdout.strip():
+            log.info("Imagem %s anexada à issue #%d", img_path, issue_number)
+            return True
+        else:
+            log.error("Falha ao anexar imagem à issue #%d: %s", issue_number, result.stderr.strip())
+            return False
+    except Exception as exc:
+        log.error("Erro inesperado ao fazer upload da imagem: %s", exc)
+        return False
+
+
 def load_auto_pronunciations(path: Path) -> dict[str, str]:
     """Carrega o dicionário gerado por tools/build_pronunciations.py."""
     try:
@@ -1276,6 +1316,11 @@ class Assistant:
                 )
             except Exception as exc:
                 log.warning("wake por template indisponível (%s); usando Vosk", exc)
+                from vosk import KaldiRecognizer, Model, SetLogLevel
+
+                SetLogLevel(-1)
+                model = Model(self.cfg["voskModel"])
+                recognizer = KaldiRecognizer(model, RATE)
 
         socket_path = control_socket_path()
         socket_path.unlink(missing_ok=True)
@@ -1428,7 +1473,7 @@ class Assistant:
                     else:
                         continue
                 else:
-                    if recognizer.AcceptWaveform(chunk):
+                    if recognizer is not None and recognizer.AcceptWaveform(chunk):
                         text = json.loads(recognizer.Result()).get("text", "")
                     else:
                         text = json.loads(recognizer.PartialResult()).get("partial", "")
