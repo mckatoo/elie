@@ -247,8 +247,33 @@ class Dashboard(QWidget):
         geometry = self.settings.value("geometry")
         if geometry is not None:
             self.restored = bool(self.restoreGeometry(geometry))
+        # Validate restored geometry: if window is not on any available screen,
+        # use default size and center on primary screen
+        if self.restored:
+            from PyQt6.QtWidgets import QApplication
+            app = QApplication.instance()
+            if app:
+                screens = app.screens()
+                # Check if restored geometry puts window on a valid screen
+                rect = self.geometry()
+                on_valid_screen = any(
+                    screen.geometry().contains(rect) or screen.geometry().intersects(rect)
+                    for screen in screens
+                )
+                if not on_valid_screen:
+                    # Geometry might be from wrong monitor or stale; use default
+                    self.restored = False
         if not self.restored:
             self.resize(BASE_WIDTH, BASE_HEIGHT)
+            # Center on primary screen
+            app = QApplication.instance()
+            if app and app.primaryScreen():
+                screen_geom = app.primaryScreen().geometry()
+                self.move(
+                    (screen_geom.width() - BASE_WIDTH) // 2,
+                    (screen_geom.height() - BASE_HEIGHT) // 2
+                )
+
         self.setStyleSheet(stylesheet(self.zoom))
         self._last_status_update = 0.0
         self._last_stats = 0.0
