@@ -139,8 +139,11 @@ elie-dashboard --list-screens             # lista os monitores
 
 **Zoom do texto:** `Ctrl + Scroll` aumenta/diminui **somente o texto da resposta**; `Ctrl+0` volta a 100%.
 A janela e os cards permanecem do mesmo tamanho. O nível fica salvo em
-`dashboard-zoom`. A posição e o tamanho da janela ficam em `dashboard.ini` e
-são restaurados no próximo login.
+`dashboard-zoom`. A posição/tamanho (incluindo a moldura da janela) e o
+monitor ficam em `dashboard.ini` em pixels legíveis (`x`, `y`, `width`,
+`height`, `screen`) e são restaurados no próximo login. O formato antigo
+`@ByteArray` é migrado automaticamente. O campo `version=2` é interno e
+indica que os valores já incluem a moldura da janela.
 
 
 ## Arquivos

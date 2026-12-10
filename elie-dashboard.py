@@ -57,6 +57,14 @@ STATES = {
 }
 
 
+def to_int(value) -> int | None:
+    """Converte valores do QSettings (int ou texto) em inteiro."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def control_socket_path() -> Path:
     """Socket de controle compartilhado entre o daemon e os atalhos."""
     runtime = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp"))
@@ -243,26 +251,16 @@ class Dashboard(QWidget):
         self._geo_timer = QTimer(self)
         self._geo_timer.setSingleShot(True)
         self._geo_timer.timeout.connect(self.save_geometry)
-        self.restored = False
-        geometry = self.settings.value("geometry")
-        if geometry is not None:
-            self.restored = bool(self.restoreGeometry(geometry))
-        # Validate restored geometry: if window is not on any available screen,
-        # use default size and center on primary screen
+        self._loading = True
+        self._saved_frame = None
+        self._pending_write = False
+        self.restored = self.load_geometry()
+        # No login, o layout dos monitores pode ainda estar sendo aplicado.
+        # Espera a geometria salva voltar a ser válida antes de desistir dela.
+        if self.restored and not self.geometry_on_screen():
+            self.restored = self.wait_for_screen_layout()
         if self.restored:
-            from PyQt6.QtWidgets import QApplication
-            app = QApplication.instance()
-            if app:
-                screens = app.screens()
-                # Check if restored geometry puts window on a valid screen
-                rect = self.geometry()
-                on_valid_screen = any(
-                    screen.geometry().contains(rect) or screen.geometry().intersects(rect)
-                    for screen in screens
-                )
-                if not on_valid_screen:
-                    # Geometry might be from wrong monitor or stale; use default
-                    self.restored = False
+            self.move_to_saved_screen()
         if not self.restored:
             self.resize(BASE_WIDTH, BASE_HEIGHT)
             # Center on primary screen
@@ -273,6 +271,7 @@ class Dashboard(QWidget):
                     (screen_geom.width() - BASE_WIDTH) // 2,
                     (screen_geom.height() - BASE_HEIGHT) // 2
                 )
+        self._loading = False
 
         self.setStyleSheet(stylesheet(self.zoom))
         self._last_status_update = 0.0
@@ -371,9 +370,140 @@ class Dashboard(QWidget):
         self.timer.start(500)
         self.refresh()
 
-    def save_geometry(self) -> None:
-        self.settings.setValue("geometry", self.saveGeometry())
+    def load_geometry(self) -> bool:
+        """Carrega posição/tamanho em pixels, migrando o formato @ByteArray."""
+        values = {
+            key: to_int(self.settings.value(key))
+            for key in ("x", "y", "width", "height")
+        }
+        if (
+            None not in values.values()
+            and values["width"] > 0
+            and values["height"] > 0
+        ):
+            saved = (values["x"], values["y"], values["width"], values["height"])
+            if to_int(self.settings.value("version")) == 2:
+                # Formato atual: os valores já incluem a moldura da janela.
+                self._saved_frame = saved
+                # Aproximação inicial; a moldura só é conhecida após o show.
+                self.setGeometry(*saved)
+            else:
+                # Versão anterior gravava a área interna (sem moldura).
+                self.setGeometry(*saved)
+                self._pending_write = True
+            return True
+        # Formato antigo: QSettings gravava saveGeometry() como @ByteArray.
+        old = self.settings.value("geometry")
+        if old is not None and self.restoreGeometry(old):
+            self._pending_write = True
+            return True
+        return False
+
+    def screen_name_for_rect(self, rect) -> str:
+        app = QApplication.instance()
+        if app:
+            center = rect.center()
+            for screen in app.screens():
+                if screen.geometry().contains(center):
+                    return screen.name()
+        return ""
+
+    def write_geometry(self) -> None:
+        # frameGeometry() inclui a moldura/título: é o que o usuário enxerga
+        # e consegue conferir na tela (geometry() seria só a área interna).
+        frame = self.frameGeometry()
+        self.settings.setValue("version", 2)
+        self.settings.setValue("screen", self.screen_name_for_rect(frame))
+        self.settings.setValue("x", frame.x())
+        self.settings.setValue("y", frame.y())
+        self.settings.setValue("width", frame.width())
+        self.settings.setValue("height", frame.height())
+        self.settings.remove("geometry")
         self.settings.sync()
+
+    def save_geometry(self) -> None:
+        if self._loading:
+            return
+        self.write_geometry()
+
+    def geometry_on_screen(self) -> bool:
+        app = QApplication.instance()
+        if not app:
+            return False
+        rect = self.frameGeometry()
+        return any(
+            screen.geometry().contains(rect) or screen.geometry().intersects(rect)
+            for screen in app.screens()
+        )
+
+    def wait_for_screen_layout(self, timeout: float = 15.0) -> bool:
+        """Espera o layout de monitores ficar pronto no login."""
+        app = QApplication.instance()
+        if not app:
+            return False
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.geometry_on_screen():
+                return True
+            app.processEvents()
+            time.sleep(0.25)
+        return self.geometry_on_screen()
+
+    def move_to_saved_screen(self) -> None:
+        """Se o monitor salvo ainda existir, mantém a janela nele."""
+        name = str(self.settings.value("screen") or "").strip()
+        app = QApplication.instance()
+        if not name or not app:
+            return
+        target = next(
+            (s for s in app.screens() if s.name().lower() == name.lower()), None
+        )
+        if target is None or target.geometry().contains(self.frameGeometry().center()):
+            return
+        geo = target.availableGeometry()
+        self.move(
+            geo.center().x() - self.width() // 2,
+            geo.center().y() - self.height() // 2,
+        )
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self._saved_frame is not None or self._pending_write:
+            QTimer.singleShot(0, self._apply_frame_geometry)
+
+    def _apply_frame_geometry(self, attempt: int = 0) -> None:
+        """Ajusta a área interna para a moldura bater com os pixels salvos."""
+        if self.isFullScreen():
+            self._saved_frame = None
+            self._pending_write = False
+            return
+        handle = self.windowHandle()
+        margins = handle.frameMargins() if handle else None
+        decorated = margins is not None and bool(
+            margins.left() or margins.top() or margins.right() or margins.bottom()
+        )
+        # A decoração da janela pode demorar alguns milissegundos no login.
+        if not decorated and attempt < 20:
+            QTimer.singleShot(
+                50, lambda: self._apply_frame_geometry(attempt + 1)
+            )
+            return
+        left = margins.left() if margins else 0
+        top = margins.top() if margins else 0
+        right = margins.right() if margins else 0
+        bottom = margins.bottom() if margins else 0
+        if self._saved_frame is not None:
+            x, y, width, height = self._saved_frame
+            self.setGeometry(
+                x + left,
+                y + top,
+                width - left - right,
+                height - top - bottom,
+            )
+            self._saved_frame = None
+        if self._pending_write:
+            self._pending_write = False
+            self.write_geometry()
 
     def moveEvent(self, event):
         super().moveEvent(event)
